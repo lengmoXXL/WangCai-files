@@ -124,6 +124,7 @@ module.exports = {
   alert,
   clickFile,
   revealFile,
+  createWorkspace,
   openFilesWorkspace,
   codeView,
   waitForPath,

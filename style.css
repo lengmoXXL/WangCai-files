@@ -1,6 +1,6 @@
 .file-browser { height: 100%; display: flex; flex-direction: column; color: var(--wc-foreground); font-size: 12px; }
 .file-browser, .file-browser * { box-sizing: border-box; }
-.file-message { padding: 16px; color: var(--wc-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-message { flex: 1; min-height: 0; overflow: auto; padding: 16px; color: var(--wc-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .file-columns { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 
 .file-column-row { flex: 1; min-height: 0; display: flex; overflow: hidden; }
@@ -66,19 +66,28 @@
 .file-menu { position: absolute; z-index: 3; min-width: 132px; padding: 4px; border: 1px solid var(--wc-border); border-radius: 6px; background: var(--wc-background); box-shadow: 0 12px 28px #0007; }
 .file-menu button { display: block; width: 100%; height: 24px; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .file-menu button:hover { background: var(--wc-selection); }
-/* What the last download says, in a line of its own under the columns, so no entry is pushed by it. */
-.file-note { flex-shrink: 0; padding: 4px 8px; border-top: 1px solid var(--wc-border); color: var(--wc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-note[role=alert] { color: var(--wc-red); }
+.file-transfer { flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; border-top: 1px solid var(--wc-border); }
+.file-transfer-heading, .file-transfer-row { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.file-transfer-name, .file-transfer-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.file-transfer-name { flex: 1; }
+.file-transfer-heading .file-transfer-target { max-width: 40%; padding: 0 3px; color: var(--wc-muted); }
+.file-transfer-path { color: var(--wc-muted); overflow-wrap: anywhere; }
+.file-transfer progress { flex: 1; min-width: 0; height: 6px; accent-color: var(--wc-accent); }
+.file-transfer-bytes { color: var(--wc-muted); font-variant-numeric: tabular-nums; }
+.file-transfer-checkpoint { flex: 1; white-space: normal; color: var(--wc-muted); }
+.file-transfer-problem { color: var(--wc-red); overflow-wrap: anywhere; }
 
 .file-edit-button { flex-shrink: 0; padding: 3px 7px; border: 0; border-radius: 4px; color: var(--wc-foreground); background: transparent; font: inherit; cursor: pointer; }
-.file-edit-button:hover:not(:disabled), .file-edit-primary { background: var(--wc-overlay); }
-.file-edit-button:disabled { opacity: 0.45; cursor: default; }
+.file-edit-button:hover:not(:disabled, [aria-disabled=true]), .file-edit-primary { background: var(--wc-overlay); }
+.file-edit-button:disabled, .file-edit-button[aria-disabled=true] { opacity: 0.45; cursor: default; }
 .file-column-row[hidden] { display: none; }
 .file-edit-review { display: flex; flex: 1; min-height: 0; flex-direction: column; }
-.file-edit-summary { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 12px 0; }
-.file-edit-summary span, .file-edit-button kbd { color: var(--wc-muted); }
-.file-edit-button kbd { margin-left: 6px; font: inherit; font-size: 11px; }
+.file-columns:focus, .file-edit-review:focus { outline: none; }
+.file-edit-summary { padding: 8px 12px 0; }
+.file-edit-button kbd { margin-left: 6px; color: var(--wc-muted); font: inherit; font-size: 11px; }
 .file-edit-changes { flex: 1; margin: 0; padding: 8px 12px 8px 26px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .file-edit-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; padding: 4px 6px; border-top: 1px solid var(--wc-border); }
+.file-edit-footer[data-editing] { justify-content: flex-start; }
 .file-edit-problem { padding: 4px 8px; color: var(--wc-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-edit-footer .file-edit-problem { flex: 1; min-width: 0; padding: 0 2px; }
 .file-edit-problem[data-problem] { color: var(--wc-red); }

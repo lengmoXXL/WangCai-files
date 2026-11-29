@@ -15,6 +15,7 @@ type Operation = {
 };
 const registers = new WeakMap<string[], RegisteredRows & { machine: string }>();
 let current: Operation | undefined;
+let transferOrder = 0;
 
 function wholeLines({ state, from, to }: Read): RegisteredRows | undefined {
   if (from >= to) return undefined;
@@ -66,7 +67,12 @@ controller.pushText = (name, operator, text, linewise, blockwise) => {
   const previous = registers.get(chosen.keyBuffer);
   const rows = new Map(previous?.machine === operation.machine && previous.text === prefix ? previous.rows : undefined);
   const offset = prefix.split('\n').length - 1;
-  for (const [line, entry] of content.rows) rows.set(offset + line, entry);
+  // From the same row, prefer the latest cut and then its first surviving paste.
+  const cut = operator === 'delete' ? -++transferOrder : undefined;
+  for (const [line, entry] of content.rows) {
+    const moveOrder = entry.moveOrder && cut !== undefined ? [...entry.moveOrder, cut] : undefined;
+    rows.set(offset + line, { ...entry, moveOrder });
+  }
   const value = { machine: operation.machine, text: saved, rows };
   // keyBuffer identifies a native register write even if the next write has identical text.
   registers.set(chosen.keyBuffer, value);
@@ -106,7 +112,11 @@ export function trackVimEntries(machine: string) {
       const first = transaction.newDoc.lineAt(newFrom).number + Number(after);
       const rowsPerPaste = content.text.split('\n').length - 1;
       for (let copy = 0; copy < count; copy++) {
-        for (const [offset, entry] of content.rows) pasted.set(first + copy * rowsPerPaste + offset, entry);
+        const order = ++transferOrder;
+        for (const [offset, entry] of content.rows) {
+          const placement = entry.moveOrder ? { ...entry, moveOrder: [...entry.moveOrder, order] } : entry;
+          pasted.set(first + copy * rowsPerPaste + offset, placement);
+        }
       }
     });
     return pasted.size ? { effects: transferOrigins.of({ pasted, removed }) } : null;

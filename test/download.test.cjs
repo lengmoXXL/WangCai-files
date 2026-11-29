@@ -46,6 +46,15 @@ test('a file is copied into the local Downloads from the cursor key or the right
   await entry(directory, 'sub/').click({ button: 'right' });
   await page.waitForTimeout(200);
   assert.equal(await page.getByRole('menu').count(), 0);
+  const longName = `${'a'.repeat(251)}.txt`;
+  const numbered = `${'a'.repeat(249)}-1.txt`;
+  writeFileSync(join(home, longName), 'long name');
+  writeFileSync(join(downloads, longName), 'keep this');
+  await entry(directory, longName).click({ button: 'right', position: { x: 24, y: 6 } });
+  await menu.getByRole('menuitem', { name: '下载到 Downloads' }).click();
+  await page.getByRole('status').getByText(numbered, { exact: true }).waitFor();
+  assert.equal(content(numbered), 'long name');
+  assert.equal(content(longName), 'keep this');
   assert.deepEqual(await shownPanel(page).getByRole('alert').count(), 0, 'a download that worked says so rather than alarming');
   assert.deepEqual(errors, []);
 }));

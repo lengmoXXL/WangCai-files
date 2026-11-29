@@ -1,14 +1,14 @@
-import type { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { Vim, getCM } from '@replit/codemirror-vim';
 import { createRoot } from 'react-dom/client';
 import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DirectoryEntry, WorkspaceActive } from '@lengmoxxl/sdk';
 import type { TabRecord, UiContext } from '@lengmoxxl/sdk/channel';
-import { bindKeys } from '@lengmoxxl/sdk/keys';
+import { bindKeys, pressIn } from '@lengmoxxl/sdk/keys';
 import { FileColumn, columnState, type ColumnBuffers, type ColumnCommand } from './column';
-import { DirectoryEditReview, bufferChanged, planChanges, recordApplied, type DirectoryLocation, type PlannedChange } from './edit';
-import { childOf, entryText, machineKey, relativeEntryPath, type DirectoryEditResult, type FileClick, type Font, type GitLetter, type GitStatus, type Settings } from './shared';
+import { DirectoryEditReview, bufferChanged, directoryLines, hasDirectoryChanges, originPath, planChanges, recordApplied, type DirectoryLocation, type DirectoryReviewState, type PlannedChange } from './edit';
+import { changesDirectoryLocation, childOf, containsPath, directoryAfter, displayPath, entryText, machineKey, parentOf, relativeEntryPath, type DirectoryEditBinding, type DirectoryEditDirectory, type DirectoryEditPreview, type DirectoryEditRequest, type DirectoryEditResult, type DirectoryListing, type FileClick, type Font, type GitLetter, type GitStatus, type Settings, type TransferDirection } from './shared';
+import { TransferFooter } from './transfer-footer';
 import './style.css';
 
 // What the tab is called, and the id the window remembers it by when it opens it again.
@@ -19,8 +19,8 @@ let font: Font;
 
 // A directory, which is the only kind of entry a tab here shows: a file is handed to the editor instead.
 type Directory = Omit<FileClick, 'type'> & { type: 'directory' };
-type Review = { column: DirectoryLocation; path: string; machine: FileClick['machine']; changes: PlannedChange[] };
-type EditMessage = { column: DirectoryLocation; text: string; problem?: true };
+type Review = { request: DirectoryEditRequest; base: string; plan: PlannedChange[]; state: DirectoryReviewState };
+type EditMessage = { machine: string; text: string; problem?: true };
 
 // One tab: the directory its columns start from, the file a reveal asked to hold, and the call that draws it, which
 // `openTab` fills in once the mount has a root and hands back to the window as the tab's `onSelect`. A window keeps one
@@ -28,23 +28,46 @@ type EditMessage = { column: DirectoryLocation; text: string; problem?: true };
 type Tab = {
   key: string;
   shown?: Directory;
+  workspace?: DirectoryLocation;
+  resolving?: Promise<FileClick>;
   held?: FileClick;
   buffers: ColumnBuffers;
   review?: Review;
-  applying?: boolean;
   message?: EditMessage;
-  refresh?: (paths: Set<string>) => void;
+  refresh?: (replaced: Set<string>) => void;
   paint: () => void;
 };
 const tabs = new Map<string, Tab>();
+const currentIdentity = (directory: DirectoryLocation, captured: string) => directory.identitiesAfterMove?.get(captured) ?? captured;
+function editedDirectoryBindings(tab: Tab, machine: string) {
+  const directories: DirectoryEditBinding[] = [];
+  for (const [location, buffer] of tab.buffers) {
+    if (location.machine !== machine || location.removed) continue;
+    const state = columnState(buffer);
+    const { identity } = state.field(directoryLines).baseline;
+    if (identity !== undefined && bufferChanged(state)) directories.push({ path: location.path, identity: currentIdentity(location, identity) });
+  }
+  return directories;
+}
+
 // A directory's buffers and Vim registers keep the same reference when its path changes.
-const locations = new Map<string, Map<string, DirectoryLocation>>();
+const locations = new Map<string, Map<string, DirectoryLocation[]>>();
 let lastLocationId = 0;
-function locationAt(machine: string, path: string) {
+function locationAt(machine: string, path: string, buffers: ColumnBuffers) {
   let known = locations.get(machine);
   if (!known) locations.set(machine, known = new Map());
-  let location = known.get(path);
-  if (!location) known.set(path, location = { machine, path, id: ++lastLocationId });
+  const group = known.get(path);
+  if (group?.length === 1) return group[0];
+  if (group) {
+    const edited = group.find((location) => {
+      const buffer = buffers.get(location);
+      return buffer !== undefined && bufferChanged(columnState(buffer));
+    });
+    return edited ?? group.find((location) => buffers.get(location) instanceof EditorView) ??
+      group.find((location) => buffers.has(location)) ?? group[0];
+  }
+  const location = { machine, path, id: ++lastLocationId };
+  known.set(path, [location]);
   return location;
 }
 // A directory can be sent before its tab was opened, since the sender asks for the tab after sending it: it waits
@@ -58,12 +81,10 @@ const watch = (context: UiContext, machine: FileClick['machine'], holder: string
   return () => { off(); void context.ui.request('watch', { holder, machine, paths: [] }).catch(() => undefined); };
 };
 
-// The directory above a path, which is the root for a path directly under it.
-const parentOf = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
 // The last name of a path, which is what sits under the path above it.
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
-// Whether one path tops another: it is that path, or a directory the other sits under.
-const containsPath = (base: string, path: string) => base === path || path.startsWith(childOf(base, ''));
+const editProblem = ({ base, request: { path } }: Review, problem: string) =>
+  path === base ? problem : `${entryText({ name: displayPath(base, path), isDirectory: path !== '/' })} · ${problem}`;
 
 // The directory chain from what the path and the base path have in common down to the path itself: the picker gives
 // every level a column of its own.
@@ -94,11 +115,24 @@ function markFolders({ root, states }: GitStatus) {
   return marks;
 }
 
-function Picker({ context, directory, workspace, tab, navigate }: { context: UiContext; directory: Directory; workspace: string; tab: Tab; navigate: (file: FileClick) => void }) {
-  const { key: holder, held, buffers, review, applying, message: editMessage } = tab;
+function Picker({ context, directory, workspace, tab, navigate, startTransfer }: {
+  context: UiContext;
+  directory: Directory;
+  workspace: string;
+  tab: Tab;
+  navigate: (file: FileClick, identity?: string) => void;
+  startTransfer: (direction: TransferDirection, machine: FileClick['machine'], path: string) => void;
+}) {
+  const { key: holder, held, buffers, review } = tab;
   const machine = machineKey(directory.machine);
-  const [cached, setCached] = useState({ machine, entries: new Map<string, DirectoryEntry[]>() });
-  const entries = cached.machine === machine ? cached.entries : new Map<string, DirectoryEntry[]>();
+  const readOnly = tab.resolving !== undefined || [...tabs.values()].some((other) => {
+    const review = other.review;
+    return other !== tab && review?.state.phase === 'applying' && review.state.steps.some(changesDirectoryLocation) && machineKey(review.request.machine) === machine;
+  });
+  const editMessage = tab.message?.machine === machine ? tab.message : undefined;
+  const [cached, setCached] = useState({ machine, listings: new Map<string, DirectoryListing>() });
+  const listings = cached.machine === machine ? cached.listings : new Map<string, DirectoryListing>();
+  const editedBindings = editedDirectoryBindings(tab, machine);
   const [error, setError] = useState('');
   const [dropped, setDropped] = useState(0);
   // Columns to read again: one is read again when the machine reports a change in it, and the listing already on
@@ -114,35 +148,48 @@ function Picker({ context, directory, workspace, tab, navigate }: { context: UiC
   const [search, setSearch] = useState<{ column: string; query: string }>();
   // The open context menu, placed against the panel, and the file it was opened on.
   const [menu, setMenu] = useState<{ column: string; name: string; x: number; y: number }>();
-  // What the last download says, under the columns, until it is old enough to leave.
-  const [note, setNote] = useState<{ text: string; problem?: boolean }>();
-  const [raised, setRaised] = useState<string>();
+  const [raised, setRaised] = useState<DirectoryLocation>();
   const [vimPanels, setVimPanels] = useState<HTMLDivElement | null>(null);
   const drag = useRef<{ column: string; left: number; width: number }>(undefined);
   const pane = useRef<HTMLDivElement>(null);
-  const setEditMessage = (message?: EditMessage) => { tab.message = message; tab.paint(); };
+  const setEditMessage = (message: EditMessage) => { tab.message = message; tab.paint(); };
+  const onBufferChange = (edited: boolean) => {
+    if (edited && tab.message?.machine === machine) tab.message = undefined;
+    tab.paint();
+  };
   useLayoutEffect(() => {
-    tab.refresh = (paths) => {
-      setStale((current) => new Set([...current, ...paths]));
+    tab.refresh = (replaced) => {
+      const roots = [...replaced];
+      // A separate cached path can reach the changed directory through a symlink.
+      const cachedPaths = cached.machine === machine ? cached.listings.keys() : [];
+      setStale((current) => new Set([...current, ...cachedPaths]));
+      if (roots.length) {
+        setCached((current) => {
+          if (current.machine !== machine) return current;
+          const listings = new Map([...current.listings].filter(([path]) => !roots.some((root) => containsPath(root, path))));
+          return listings.size === current.listings.size ? current : { machine, listings };
+        });
+      }
       setChanges((count) => count + 1);
       setError('');
     };
     return () => { tab.refresh = undefined; };
-  }, [tab]);
+  }, [tab, machine, cached]);
   const restoreFocus = useRef(false);
-  const base = raised ?? workspace;
+  const beforeNavigation = useRef<Directory>(undefined);
+  const base = raised && !raised.removed ? raised.path : workspace;
   const directories = chain(directory.path, base);
-  // `entries` and `directories` are left out of the dependencies on purpose: they only say which columns this pass reads,
+  // `listings` and `directories` are left out of the dependencies on purpose: they only say which columns this pass reads,
   // and what comes back is stored in them, so depending on them would read a column again for every column read.
   useEffect(() => {
     let alive = true;
     setError('');
-    const reading = directories.filter((column) => !entries.has(column) || stale.has(column));
+    const reading = directories.filter((column) => !listings.has(column) || stale.has(column));
     for (const column of reading) {
-      void context.ui.request<{ path: string; entries: DirectoryEntry[] }>('list', { machine: directory.machine, path: column })
+      void context.ui.request<DirectoryListing>('list', { machine: directory.machine, path: column })
         .then((listing) => {
           if (!alive) return;
-          setCached((current) => ({ machine, entries: new Map(current.machine === machine ? current.entries : undefined).set(column, listing.entries) }));
+          setCached((current) => ({ machine, listings: new Map(current.machine === machine ? current.listings : undefined).set(column, listing) }));
           // A mark is spent by the read it asked for, so a pass that runs for another reason reads nothing again.
           setStale((current) => {
             if (!current.has(column)) return current;
@@ -151,7 +198,16 @@ function Picker({ context, directory, workspace, tab, navigate }: { context: UiC
             return next;
           });
         })
-        .catch((problem: Error) => { if (alive) setError(problem.message); });
+        .catch((problem: Error) => {
+          if (!alive) return;
+          setError(problem.message);
+          setCached((current) => {
+            if (current.machine !== machine || !current.listings.has(column)) return current;
+            const listings = new Map(current.listings);
+            listings.delete(column);
+            return { machine, listings };
+          });
+        });
     }
     return () => { alive = false; };
   }, [context, directory, machine, base, stale]);
@@ -182,15 +238,20 @@ function Picker({ context, directory, workspace, tab, navigate }: { context: UiC
   const shown = directories.slice(first);
   const deepest = directories[deepestIndex];
   const active = target && shown.includes(target.column) ? target.column : deepest;
-  const activeLocation = locationAt(machine, active);
+  const activeLocation = locationAt(machine, active, buffers);
+  const directoryBuffers = () => [...buffers].filter(([location]) => location.machine === machine).map(([, buffer]) => columnState(buffer));
+  const activeBuffer = buffers.get(activeLocation);
+  const mode = activeBuffer instanceof EditorView ? getCM(activeBuffer)?.state.vim : undefined;
+  const canPreview = !review && !tab.resolving && (!editMessage || editMessage.problem) && !mode?.insertMode && !mode?.visualMode &&
+    hasDirectoryChanges(directoryBuffers(), base);
   const matchesOf = (column: string, query: string) => {
     const needle = query.trim().toLowerCase();
-    const buffer = buffers.get(locationAt(machine, column));
+    const buffer = buffers.get(locationAt(machine, column, buffers));
     const state = buffer && columnState(buffer);
     const doc = state && bufferChanged(state) ? state.doc : undefined;
     const lines: number[] = [];
     let number = 0;
-    for (const text of doc?.iterLines() ?? entries.get(column)?.map(entryText) ?? []) {
+    for (const text of doc?.iterLines() ?? listings.get(column)?.entries.map(entryText) ?? []) {
       number++;
       if (text && text.toLowerCase().includes(needle)) lines.push(number);
     }
@@ -205,7 +266,7 @@ function Picker({ context, directory, workspace, tab, navigate }: { context: UiC
   // A refreshed listing can shift a hit while the column keeps the cursor on that filename.
   useLayoutEffect(() => {
     if (!search || !searchIsVisible || !matches.length || target?.column !== search.column) return;
-    const buffer = buffers.get(locationAt(machine, search.column));
+    const buffer = buffers.get(locationAt(machine, search.column, buffers));
     if (!(buffer instanceof EditorView)) return;
     const { state } = buffer;
     const cursor = state.doc.lineAt(state.selection.main.head).number;
@@ -220,11 +281,11 @@ function Picker({ context, directory, workspace, tab, navigate }: { context: UiC
   useEffect(() => {
     if (!held || taken.current === held) return;
     const name = nameOf(held.path);
-    if (!entries.get(deepest)?.some((item) => item.name === name)) return;
+    if (!listings.get(deepest)?.entries.some((item) => item.name === name)) return;
     taken.current = held;
     if (active !== deepest && pane.current?.contains(document.activeElement)) restoreFocus.current = true;
     setTarget({ column: deepest, name });
-  }, [held, entries, active, deepest]);
+  }, [held, listings, active, deepest]);
   useLayoutEffect(() => {
     const panel = pane.current?.closest<HTMLElement>('.sidebar-panel');
     if (!panel || review) return;
@@ -241,6 +302,10 @@ function Picker({ context, directory, workspace, tab, navigate }: { context: UiC
     };
     panel.addEventListener('focus', focus);
     panel.addEventListener('wangcai:shown', focus);
+    if (beforeNavigation.current !== undefined && beforeNavigation.current !== directory) {
+      beforeNavigation.current = undefined;
+      restoreFocus.current = true;
+    }
     if (restoreFocus.current || document.activeElement === panel) {
       restoreFocus.current = false;
       focus();
@@ -256,70 +321,88 @@ function Picker({ context, directory, workspace, tab, navigate }: { context: UiC
     if (widened || !element || !element.clientWidth || element.scrollWidth <= element.clientWidth || dropped >= deepestIndex) return;
     restoreFocus.current ||= element.contains(document.activeElement);
     setDropped(dropped + 1);
-  }, [directory, entries, dropped, deepestIndex, review, widened, vimPanels]);
+  }, [directory, listings, dropped, deepestIndex, review, widened, vimPanels]);
   // What the page is asked to show, always on this tab's machine.
-  const showPath = (type: FileClick['type'], path: string) => navigate({ type, machine: directory.machine, path });
+  const showPath = (type: FileClick['type'], path: string) => {
+    beforeNavigation.current = type === 'directory' ? directory : undefined;
+    navigate({ type, machine: directory.machine, path }, stale.has(path) ? undefined : listings.get(path)?.identity);
+  };
   const pick = (column: string, item: DirectoryEntry) => {
     const path = childOf(column, item.name);
-    if (item.isDirectory) {
-      restoreFocus.current = true;
-      setTarget({ column: path });
-    }
+    if (item.isDirectory) setTarget({ column: path });
     showPath(item.isDirectory ? 'directory' : 'file', path);
   };
-  const download = (column: string, name: string) => {
+  const transfer = (direction: TransferDirection, path: string) => {
     restoreFocus.current ||= menu !== undefined;
     setMenu(undefined);
-    void context.ui.request<{ path: string }>('download', { machine: directory.machine, path: childOf(column, name) })
-      .then((saved) => setNote({ text: `已下载到 ${saved.path}` }))
-      .catch((problem: Error) => setNote({ text: problem.message, problem: true }));
+    startTransfer(direction, directory.machine, path);
   };
   // The menu is placed against the panel, so the pointer's place in it is where it opens, kept inside its edges.
   const openMenu = (event: MouseEvent, column: string, item: DirectoryEntry) => {
     const box = pane.current!.parentElement!.getBoundingClientRect();
     setMenu({ column, name: item.name, x: Math.min(event.clientX - box.left, box.width - 144), y: Math.min(event.clientY - box.top, box.height - 36) });
   };
-  useEffect(() => {
-    if (!note) return;
-    const timer = setTimeout(() => setNote(undefined), 4000);
-    return () => clearTimeout(timer);
-  }, [note]);
   // Going above the base raises it to the parent.
   const out = () => {
     const path = directory.path;
     const parent = parentOf(path);
     if (parent === path) return;
-    if (path === base) setRaised(parent);
-    restoreFocus.current = true;
+    if (path === base) setRaised(locationAt(machine, parent, buffers));
     setTarget({ column: parent, name: nameOf(path) });
     showPath('directory', parent);
   };
   // The button puts the base path back on the workspace. The columns above it go, and a path the workspace does not
   // top comes back to it, since the chain has to start from the base.
   const resetBase = () => {
-    restoreFocus.current = true;
     setRaised(undefined);
     if (!containsPath(workspace, directory.path)) showPath('directory', workspace);
+    else restoreFocus.current = true;
   };
   const reviewChanges = (path: string) => {
-    const column = locationAt(machine, path);
+    const view = buffers.get(locationAt(machine, path, buffers));
+    if (view instanceof EditorView) {
+      const cm = getCM(view);
+      const input = cm?.state.vim?.inputState;
+      if (cm && input && (input.operator || input.keyBuffer.length || input.prefixRepeat.length)) Vim.handleKey(cm, '<Esc>', 'user');
+      view.focus();
+    }
+    setSearch(undefined);
+    setMenu(undefined);
     try {
-      const columns: EditorState[] = [];
-      for (const [location, buffer] of buffers) {
-        if (location.machine === machine) columns.push(columnState(buffer));
+      const plan = planChanges(directoryBuffers(), base);
+      if (!plan.length) {
+        setEditMessage({ machine, text: '没有目录变更' });
+        return;
       }
-      const changes = planChanges(columns);
-      if (changes.length) {
-        let root = changes[0].directory;
-        for (const { change: { from, name } } of changes) {
-          while (root !== '/' && (!name.startsWith(`${root}/`) || (from !== undefined && !from.startsWith(`${root}/`)))) root = parentOf(root);
-        }
-        tab.message = undefined;
-        tab.review = { column, path: root, machine: directory.machine, changes };
+      let root = plan[0].directory.path;
+      for (const { change: { from, name } } of plan) {
+        while (root !== '/' && (!name.startsWith(`${root}/`) || (from !== undefined && !from.startsWith(`${root}/`)))) root = parentOf(root);
+      }
+      const bindings: DirectoryEditBinding[] = [];
+      for (const { directory, directoryIdentity, source } of plan) {
+        if (directoryIdentity !== undefined) bindings.push({ path: directory.path, identity: currentIdentity(directory, directoryIdentity) });
+        if (source?.directoryIdentity !== undefined) bindings.push({
+          path: source.directory.path, identity: currentIdentity(source.directory, source.directoryIdentity),
+        });
+      }
+      const request = { machine: directory.machine, path: root, bindings, changes: plan.map(({ directory, change }) => ({
+        ...change, directory: displayPath(root, directory.path),
+        from: change.from === undefined ? undefined : relativeEntryPath(root, change.from), name: relativeEntryPath(root, change.name),
+      })) };
+      const next: Review = { base: workspace && containsPath(workspace, root) ? workspace : base || root, request, plan, state: { phase: 'waiting' } };
+      tab.message = undefined;
+      tab.review = next;
+      tab.paint();
+      const prepared = (result: DirectoryEditPreview) => {
+        if (tab.review !== next) return;
+        next.state = 'steps' in result ? { phase: 'ready', ...result }
+          : { phase: 'failed', problem: editProblem(next, result.problem) };
         tab.paint();
-      } else setEditMessage({ column, text: '没有目录变更' });
+      };
+      void context.ui.request<DirectoryEditPreview>('preview-directory', request)
+        .then(prepared, (error: Error) => prepared({ problem: error.message }));
     } catch (error) {
-      setEditMessage({ column, text: (error as Error).message, problem: true });
+      setEditMessage({ machine, text: (error as Error).message, problem: true });
     }
   };
   const closeReview = () => {
@@ -328,89 +411,157 @@ function Picker({ context, directory, workspace, tab, navigate }: { context: UiC
     tab.paint();
   };
   const applyChanges = async () => {
-    if (!review || tab.applying) return;
-    const { column, path, machine, changes } = review;
-    tab.applying = true;
-    tab.paint();
-    try {
-      const result = await context.ui.request<DirectoryEditResult>('edit-directory', {
-        machine, path, changes: changes.map(({ change }) => ({
-          ...change, from: change.from === undefined ? undefined : relativeEntryPath(path, change.from), name: relativeEntryPath(path, change.name),
-        })),
-      });
-      const applied = result.applied.map((index) => changes[index]);
-      const affected = new Set<string>();
-      for (const { directory, sourceDirectory, change } of applied) {
-        affected.add(directory);
-        if (sourceDirectory !== undefined && !change.copy) affected.add(sourceDirectory);
+    const review = tab.review;
+    if (review?.state.phase !== 'ready') return;
+    const { request, plan: changes } = review;
+    const { steps, directoryStamp } = review.state;
+    if (changes.some(({ directory, name, source, change }) =>
+      directory.removed || childOf(directory.path, name) !== change.name ||
+      (source !== undefined && (source.directory.removed || originPath(source) !== change.from)))) {
+      review.state = { phase: 'failed', steps, problem: editProblem(review, '目录已变化，请重新预览') };
+      tab.paint();
+      return;
+    }
+    const { path, machine } = request;
+    const owner = machineKey(machine);
+    const movesFolders = steps.some(changesDirectoryLocation);
+    const repaintOtherTabs = () => {
+      if (!movesFolders) return;
+      for (const other of tabs.values()) {
+        if (other !== tab && other.shown && machineKey(other.shown.machine) === owner) other.paint();
       }
-      const owner = machineKey(machine);
-      for (const directory of affected) {
-        const location = locationAt(owner, directory);
+    };
+    review.state = { phase: 'applying', steps, directoryStamp };
+    tab.paint();
+    repaintOtherTabs();
+    try {
+      const editedElsewhere = new Set<string>();
+      if (movesFolders) {
+        for (const other of tabs.values()) {
+          if (other === tab) continue;
+          for (const [directory, buffer] of other.buffers) {
+            if (directory.machine === owner && !directory.removed && hasDirectoryChanges([columnState(buffer)], base)) editedElsewhere.add(directory.path);
+          }
+        }
+      }
+      const known = new Set([...locations.get(owner)?.keys() ?? [], ...editedElsewhere]);
+      const directories = [...known].map<DirectoryEditDirectory>((path) => ({ path, editedElsewhere: editedElsewhere.has(path) ? true : undefined }));
+      const result = await context.ui.request<DirectoryEditResult>('edit-directory', { ...request, reviewed: { steps, directoryStamp }, directories });
+      const replaced = new Set<string>();
+      for (const name of result.created ?? []) {
+        const directory = childOf(path, name);
+        replaced.add(directory);
+      }
+      const created = result.created?.map((name) => entryText({ name, isDirectory: true }));
+      const problem = result.problem && `${created?.length ? `已新建 ${created.join('、')}。` : ''}${result.problem}`;
+      const refresh = () => {
+        for (const current of tabs.values()) {
+          if (current.shown && machineKey(current.shown.machine) === owner) current.refresh?.(replaced);
+        }
+      };
+      if (problem && !result.applied.length) {
+        if (result.created?.length || result.changedOnDisk) refresh();
+        review.state = { phase: 'failed', problem: editProblem(review, problem), steps };
+        return;
+      }
+      const applied = result.applied.map((index) => changes[index]);
+      const editedDirectories = new Set<DirectoryLocation>();
+      for (const { directory, source, change } of applied) {
+        editedDirectories.add(directory);
+        if (source && !change.copy) editedDirectories.add(source.directory);
+        if (change.isDirectory) {
+          replaced.add(change.name);
+          if (change.from !== undefined && !change.copy) replaced.add(change.from);
+        }
+      }
+      for (const location of editedDirectories) {
         const buffer = buffers.get(location);
         if (!buffer) continue;
         const updates = recordApplied(columnState(buffer), applied, !result.problem);
         if (buffer instanceof EditorView) buffer.update(updates);
         else {
-          const next = updates[1].state;
+          const next = updates[updates.length - 1].state;
           if (bufferChanged(next)) buffers.set(location, next);
           else buffers.delete(location);
         }
       }
-      const folders = applied.map(({ change }) => change).filter(({ isDirectory, from, copy, remove }) =>
-        isDirectory && !copy && (from !== undefined || remove));
+      const folders = result.applied.map((index) => ({
+        ...changes[index].change, paths: result.directoryPaths?.[index],
+      })).filter(changesDirectoryLocation);
       if (folders.length) {
-        const pathAfter = (path: string, leaveRemoved = false) => {
-          for (const { from, name, remove } of folders) {
-            if (from !== undefined && containsPath(from, path)) path = name + path.slice(from.length);
-            if (leaveRemoved && remove && containsPath(name, path)) path = parentOf(name);
-          }
-          return path;
-        };
+        const aliases = Object.entries(result.aliases ?? {});
+        const detached = new Set(result.detached);
+        for (const { paths } of folders) {
+          if (!paths) continue;
+          replaced.add(paths.source);
+          if (paths.destination !== undefined) replaced.add(paths.destination);
+        }
+        for (const [alias, original] of aliases) if (replaced.has(original)) replaced.add(alias);
         const known = locations.get(owner);
         if (known) {
-          const moved = new Map<DirectoryLocation, string>();
-          for (const [path, location] of known) {
-            const next = pathAfter(path);
-            if (pathAfter(path, true) !== next) affected.add(next);
-            if (next === path) continue;
+          const moved = new Map<string, { locations: DirectoryLocation[]; followedLink: boolean }>();
+          for (const [path, group] of known) {
+            const { path: next, relocated, removed, followedLink } = directoryAfter(path, folders, aliases, detached, result.linkFallbacks);
+            if (!relocated && !removed) continue;
             known.delete(path);
-            moved.set(location, next);
+            if (removed) {
+              for (const location of group) location.removed = true;
+              continue;
+            }
+            const identity = result.movedIdentities?.[path];
+            if (identity) {
+              for (const location of group) {
+                const identities = location.identitiesAfterMove ??= new Map();
+                for (const [original, current] of identities) {
+                  if (current === identity.previous) identities.set(original, identity.current);
+                }
+                identities.set(identity.previous, identity.current);
+              }
+            }
+            const others = moved.get(next);
+            if (others) {
+              others.locations.push(...group);
+              others.followedLink ||= followedLink;
+            } else moved.set(next, { locations: group, followedLink });
           }
-          for (const [location, path] of moved) {
-            location.path = path;
-            known.set(path, location);
-            affected.add(path);
+          for (const [path, { locations: group, followedLink }] of moved) {
+            for (const location of group) location.path = path;
+            const existing = followedLink ? known.get(path) : undefined;
+            if (existing) existing.push(...group);
+            else known.set(path, group);
           }
         }
         for (const current of tabs.values()) {
           const shown = current.shown;
           if (!shown || machineKey(shown.machine) !== owner) continue;
-          const path = pathAfter(shown.path, true);
+          const { path } = directoryAfter(shown.path, folders, aliases, detached, result.linkFallbacks);
           if (path !== shown.path) show(context, current, { ...shown, path });
-          if (current !== tab) current.refresh?.(affected);
         }
       }
-      tab.refresh?.(affected.add(path));
-      if (result.problem) setEditMessage({ column, text: result.applied.length ? `已应用 ${result.applied.length} 项。${result.problem}` : result.problem, problem: true });
+      refresh();
+      if (problem) setEditMessage({ machine: owner, text: `已应用 ${result.applied.length} 项。${editProblem(review, problem)}`, problem: true });
     } catch (error) {
-      setEditMessage({ column, text: (error as Error).message, problem: true });
+      const problem = error instanceof Error ? error.message : String(error);
+      review.state = { phase: 'failed', problem: editProblem(review, problem), steps };
     } finally {
-      tab.applying = false;
-      closeReview();
+      if (review.state.phase === 'failed') tab.paint();
+      else closeReview();
+      repaintOtherTabs();
     }
   };
   const command = (key: ColumnCommand, column: string, entry?: DirectoryEntry) => {
+    if (tab.resolving) return;
     if (key === 'parent') out();
     else if (key === 'review') reviewChanges(column);
     else if (key === 'search') {
-      const buffer = buffers.get(locationAt(machine, column));
+      const buffer = buffers.get(locationAt(machine, column, buffers));
       const state = buffer && columnState(buffer);
       setTarget({ column, line: state?.doc.lineAt(state.selection.main.head).number });
       setSearch({ column, query: '' });
     }
     else if (key === 'open' && entry) pick(column, entry);
-    else if (key === 'download' && entry && !entry.isDirectory) download(column, entry.name);
+    else if (key === 'download' && entry && !entry.isDirectory) transfer('download', childOf(column, entry.name));
+    else if (key === 'upload') transfer('upload', column);
   };
   // A query picks its first match as it is typed, so the box and the columns agree on what is held.
   const type = (query: string) => {
@@ -439,7 +590,7 @@ function Picker({ context, directory, workspace, tab, navigate }: { context: UiC
       { keys: '<Enter>', insert: true, run: closeSearch },
       { keys: '<Down>', insert: true, run: () => searchStep(1) },
       { keys: '<Up>', insert: true, run: () => searchStep(-1) },
-    ]);
+    ], { ignore: (event) => pressIn(event, '.file-transfer') });
   });
   const grab = (column: string) => (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -456,12 +607,31 @@ function Picker({ context, directory, workspace, tab, navigate }: { context: UiC
   const release = () => {
     drag.current = undefined;
   };
-  return <div className="file-columns">
+  return <div className="file-columns" tabIndex={review ? -1 : undefined} onKeyDownCapture={(event) => {
+    if (tab.resolving && !tab.review && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }} onKeyDown={(event) => {
+    const phase = tab.review?.state.phase;
+    if (!phase || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (phase === 'applying' || event.repeat) return;
+    const action = event.key === 'Escape' || event.key === 'n' ? closeReview
+      : phase === 'ready' && (event.key === 'y' || (event.key === 'Enter' && !(event.target as Element).closest('button'))) ? applyChanges : undefined;
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void action();
+  }}>
     <div className="file-header">
       <button className="file-button" aria-label="回到工作区" title={`回到工作区 ${workspace}`} disabled={!!review || base === workspace} onClick={resetBase}>
         <svg className="file-glyph" aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M3 9.5 10 3l7 6.5V17H3z" /><path d="M8 17v-4h4v4" /></svg>
       </button>
-      <div className="file-base" title={review?.path ?? base}>{review?.path ?? base}</div>
+      <div className="file-base" title={review?.base ?? base}>{review?.base ?? base}</div>
       {search !== undefined && <div className="file-search">
         <input aria-label="搜索" placeholder="搜索本栏" spellCheck={false} autoFocus value={search.query} onChange={(event) => type(event.target.value)} />
         <span className="file-search-count">{matches.length ? `${matchAt + 1}/${matches.length}` : '无匹配'}</span>
@@ -477,33 +647,49 @@ function Picker({ context, directory, workspace, tab, navigate }: { context: UiC
     }}>
       {vimPanels && shown.map((column, index) => {
         const width = widths.get(column);
-        const location = locationAt(machine, column);
+        const location = locationAt(machine, column, buffers);
+        const listing = listings.get(column);
+        const editingElsewhere = editedBindings.some(({ path, identity }) => path !== column && identity === listing?.identity);
         return <div key={`${location.id}:${column}`} className="file-column" style={width === undefined ? undefined : { width, maxWidth: 'none' }}>
-          <FileColumn location={location} bottomContainer={vimPanels} buffers={buffers} listing={entries.get(column)} opened={shown[index + 1]}
+          <FileColumn location={location} bottomContainer={vimPanels} buffers={buffers} listing={listing} opened={shown[index + 1]} readOnly={readOnly || editingElsewhere}
             marks={git?.workspace === workspace ? git.marks : undefined} active={column === active}
-            target={target?.column === column ? target : undefined} onFocus={activate} onCommand={command} onMenu={openMenu} />
+            target={target?.column === column ? target : undefined} onFocus={activate} onBufferChange={onBufferChange} onCommand={command} onMenu={openMenu} />
           <div className="file-resize" role="separator" aria-orientation="vertical" aria-label={`调整 ${column} 的宽度`} onPointerDown={grab(column)} onPointerMove={widen} onPointerUp={release} onPointerCancel={release} />
         </div>;
       })}
     </div>
     <div className="file-vim-panels" ref={setVimPanels} hidden={review !== undefined} />
     {menu && <div className="file-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
-      <button role="menuitem" onClick={() => download(menu.column, menu.name)}>下载到 Downloads</button>
+      <button role="menuitem" onClick={() => transfer('download', childOf(menu.column, menu.name))}>下载到 Downloads</button>
     </div>}
-    {review ? <DirectoryEditReview path={review.path} plan={review.changes} applying={!!applying} onBack={closeReview} onApply={() => void applyChanges()} /> : <>
+    {review ? <DirectoryEditReview path={review.request.path} base={review.base} planned={review.request.changes} state={review.state}
+      onBack={closeReview} onApply={() => void applyChanges()} /> : <>
       {error && <div className="file-edit-problem" data-problem role="alert">{error}</div>}
-      {editMessage?.column === activeLocation && <div className="file-edit-problem" data-problem={editMessage.problem || undefined} role="status">{editMessage.text}</div>}
+      {(editMessage || canPreview) && <div className="file-edit-footer" data-editing>
+        {canPreview && <button type="button" className="file-edit-button file-edit-primary" onClick={() => reviewChanges(active)}>
+          预览<kbd aria-hidden="true">=</kbd>
+        </button>}
+        {editMessage && <div className="file-edit-problem" data-problem={editMessage.problem || undefined} role="status">{editMessage.text}</div>}
+      </div>}
     </>}
-    {note && <div className="file-note" role={note.problem ? 'alert' : undefined}>{note.text}</div>}
   </div>;
 }
 
 // The page a tab draws: the path bar and the columns under it, or the one line about why there is no
 // directory to draw — a failure, still connecting, or no terminal to take one from.
 function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?: string; tab: Tab }) {
-  const [workspace, setWorkspace] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [transferNotice, setTransferNotice] = useState('');
+  const requestTransfer = (method: TransferDirection | 'transfer-pause' | 'transfer-resume' | 'transfer-discard', target?: { machine: FileClick['machine']; path: string }) => {
+    setTransferNotice('');
+    void context.ui.request(method, target).catch((error: Error) => setTransferNotice(error.message));
+  };
+  useEffect(() => {
+    if (!transferNotice) return;
+    const timer = setTimeout(() => setTransferNotice(''), 4000);
+    return () => clearTimeout(timer);
+  }, [transferNotice]);
   // Following the workspace in front: a tab with no directory of its own starts at the workspace's, and every tab
   // learns that directory either way, since it is where its columns start.
   useEffect(() => {
@@ -517,9 +703,10 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
       void context.ui.request<FileClick>('resolve', value)
         .then((resolved) => {
           if (!alive || id !== request) return;
-          setWorkspace(resolved.path);
+          tab.workspace = locationAt(machineKey(resolved.machine), resolved.path, tab.buffers);
           setLoading(false);
           if (!tab.shown) show(context, tab, resolved);
+          else tab.paint();
         })
         .catch((problem: Error) => { if (alive && id === request) { setLoading(false); setError(problem.message); } });
     });
@@ -529,8 +716,11 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
   const directory = tab.shown;
   return <section className="file-browser" aria-label="文件选择">
     {directory
-      ? <Picker context={context} directory={directory} workspace={workspace} tab={tab} navigate={(file) => show(context, tab, file)} />
+      ? <Picker context={context} directory={directory} workspace={tab.workspace?.path ?? ''} tab={tab}
+          navigate={(file, identity) => show(context, tab, file, undefined, identity)}
+          startTransfer={(direction, machine, path) => requestTransfer(direction, { machine, path })} />
       : <div className="file-message" role={error ? 'alert' : undefined}>{error || (loading ? '正在读取…' : '请选择一个已连接的终端')}</div>}
+    <TransferFooter context={context} notice={transferNotice} onAction={(action) => requestTransfer(`transfer-${action}`)} />
   </section>;
 }
 
@@ -540,14 +730,37 @@ const asDirectory = (file: FileClick): Directory => ({ ...file, type: 'directory
 
 // What a tab shows: a directory is its own, and a file goes to the editor, which is where it is read. A reveal's file
 // rides along as `held` for the picker to seat; any other move clears it.
-function show(context: UiContext, tab: Tab, file: FileClick, held?: FileClick) {
+function show(context: UiContext, tab: Tab, file: FileClick, held?: FileClick, knownIdentity?: string) {
   if (file.type === 'file') {
+    if (tab.resolving) {
+      tab.resolving = undefined;
+      tab.paint();
+    }
     void context.global.publish('onclick', file);
     return;
   }
-  tab.shown = asDirectory(file);
-  tab.held = held;
+  const directory = asDirectory(file);
+  const display = (path: string) => {
+    tab.resolving = undefined;
+    tab.shown = { ...directory, path };
+    tab.held = held;
+    tab.paint();
+  };
+  const machine = machineKey(file.machine);
+  if (tab.shown && machineKey(tab.shown.machine) === machine && containsPath(file.path, tab.shown.path)) {
+    display(file.path);
+    return;
+  }
+  const knownDirectories = editedDirectoryBindings(tab, machine).filter(({ path }) => !containsPath(path, file.path));
+  if (!knownDirectories.length || (knownIdentity !== undefined && !knownDirectories.some(({ identity }) => identity === knownIdentity))) {
+    display(file.path);
+    return;
+  }
+  const resolving = context.ui.request<FileClick>('resolve', { machine: file.machine, path: file.path, base: '/', knownDirectories });
+  tab.resolving = resolving;
   tab.paint();
+  const resolved = (path: string) => { if (tab.resolving === resolving) display(path); };
+  void resolving.then(({ path }) => resolved(path), () => resolved(file.path));
 }
 
 export function open(context: UiContext, record?: TabRecord) {
@@ -561,9 +774,10 @@ function openTab(context: UiContext, workspaceId?: string) {
   waiting.delete(key);
   tabs.set(key, tab);
   context.host.tabs({ ...identity, workspaceId, onClose() {
-    if (tab.applying) return;
+    if (tab.review?.state.phase === 'applying') return;
+    tab.resolving = undefined;
     tab.review = undefined;
-    if (tabs.get(tab.key) === tab && ![...tab.buffers.values()].some((buffer) => bufferChanged(columnState(buffer)))) tabs.delete(tab.key);
+    if (tabs.get(tab.key) === tab && ![...tab.buffers].some(([directory, buffer]) => !directory.removed && bufferChanged(columnState(buffer)))) tabs.delete(tab.key);
   }, mount(container: HTMLElement) {
     container.style.fontFamily = font.family;
     const mounted = createRoot(container);

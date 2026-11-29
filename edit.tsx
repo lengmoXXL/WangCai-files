@@ -3,24 +3,24 @@ import { Compartment, MapMode, StateEffect, StateField, Text, Transaction, type 
 import { keymap } from '@codemirror/view';
 import type { DirectoryEntry } from '@lengmoxxl/sdk';
 import { useLayoutEffect, useRef } from 'react';
-import { childOf, entryText, relativeEntryPath, validEntryPath, type DirectoryChange } from './shared';
+import { childOf, displayPath, entryText, parentOf, validEntryPath, type DirectoryChange, type DirectoryEditSnapshot, type DirectoryListing } from './shared';
 
-export type DirectoryLocation = { machine: string; path: string; id: number };
-export type Origin = DirectoryEntry & { directory: DirectoryLocation; id: string };
+export type DirectoryLocation = { machine: string; path: string; id: number; removed?: true; identitiesAfterMove?: Map<string, string> };
+export type Origin = DirectoryEntry & { directory: DirectoryLocation; id: string; directoryIdentity?: string; moveOrder?: readonly number[] };
 type Origins = ReadonlyMap<number, Origin>;
-type DirectoryLines = { directory: DirectoryLocation; baseline: { doc: Text; origins: Origins }; origins: Origins };
+type DirectoryLines = { directory: DirectoryLocation; baseline: { doc: Text; origins: Origins; identity?: string }; origins: Origins };
 export const originPath = ({ directory, name }: Origin) => childOf(directory.path, name);
-const originFor = (directory: DirectoryLocation, entry: DirectoryEntry): Origin =>
-  ({ ...entry, directory, id: `${directory.id}/${entry.name}` });
+const originFor = (directory: DirectoryLocation, entry: DirectoryEntry, directoryIdentity?: string): Origin =>
+  ({ ...entry, directory, directoryIdentity, id: `${directory.id}/${entry.name}`, moveOrder: [] });
 const restoreOrigins = StateEffect.define<Origins>();
 const replaceLines = StateEffect.define<DirectoryLines>();
 type TransferredOrigins = { removed?: ReadonlySet<number>; pasted?: Origins };
 export const transferOrigins = StateEffect.define<TransferredOrigins>();
 const undoHistory = new Compartment();
 
-export function listedLines(doc: Text, directory: DirectoryLocation, listing: DirectoryEntry[] = []): DirectoryLines {
-  const origins = new Map(listing.map((entry, index) => [index + 1, originFor(directory, entry)]));
-  return { directory, baseline: { doc, origins }, origins };
+export function listedLines(doc: Text, directory: DirectoryLocation, listing?: DirectoryListing): DirectoryLines {
+  const origins = new Map(listing?.entries.map((entry, index) => [index + 1, originFor(directory, entry, listing.identity)]));
+  return { directory, baseline: { doc, origins, identity: listing?.identity }, origins };
 }
 
 export const directoryLines = StateField.define<DirectoryLines>({
@@ -107,64 +107,96 @@ export function bufferChanged(state: EditorState) {
   return false;
 }
 
-export type PlannedChange = { directory: string; sourceDirectory?: string; line?: number; change: DirectoryChange };
+export type PlannedChange = { directory: DirectoryLocation; directoryIdentity?: string; name: string; source?: Origin; line?: number; change: DirectoryChange };
 
-export function planChanges(columns: Iterable<EditorState>): PlannedChange[] {
+function precedesMove(candidate: readonly number[], current: readonly number[]) {
+  for (let index = 0; index < Math.min(candidate.length, current.length); index++) {
+    if (candidate[index] !== current[index]) return candidate[index] < current[index];
+  }
+  return candidate.length < current.length;
+}
+
+export function planChanges(columns: Iterable<EditorState>, base: string): PlannedChange[] {
   const remaining = new Map<string, Origin>();
   const retained = new Set<string>();
-  const changed: Array<{ id?: string; operation: PlannedChange }> = [];
+  const changed: PlannedChange[] = [];
   const targets = new Set<string>();
   for (const state of columns) {
     if (!bufferChanged(state)) continue;
-    const { directory: { path }, baseline, origins } = state.field(directoryLines);
+    const { directory, baseline, origins } = state.field(directoryLines);
+    if (directory.removed) continue;
+    const { path } = directory;
+    const relative = displayPath(base, path);
+    const column = entryText({ name: relative, isDirectory: relative !== '/' });
     for (const entry of baseline.origins.values()) remaining.set(entry.id, entry);
     let line = 0;
     for (const text of state.doc.iterLines()) {
       const entry = origins.get(++line);
       if (!entry && text === '') continue;
+      if (entry?.directory.removed) throw new Error(`源目录已变更：${entry.directory.path}`);
       const slash = text.endsWith('/');
       const name = (slash ? text.slice(0, -1) : text).replace(/\\([\\rn])/g, (_, char) => char === 'n' ? '\n' : char === 'r' ? '\r' : '\\');
-      if (!validEntryPath(name) || (entry?.isDirectory === false && slash)) throw new Error(`第 ${line} 行的路径无效`);
+      if (!validEntryPath(name) || (entry?.isDirectory === false && slash)) throw new Error(`${column} 第 ${line} 行路径无效：${text}`);
       const destination = childOf(path, name);
       const isDirectory = entry?.isDirectory ?? slash;
-      if (targets.has(destination)) throw new Error(`名称重复：${entryText({ name, isDirectory })}`);
+      if (targets.has(destination)) throw new Error(`${column} 第 ${line} 行名称重复：${text}`);
       targets.add(destination);
       const from = entry && originPath(entry);
       if (entry && destination === from) retained.add(entry.id);
-      else changed.push({ id: entry?.id, operation: { directory: path, sourceDirectory: entry?.directory.path, line, change: { from, name: destination, isDirectory } } });
+      else changed.push({ directory, directoryIdentity: baseline.identity, name, source: entry, line,
+        change: { from, name: destination, isDirectory } });
     }
   }
   for (const id of retained) remaining.delete(id);
+  const moves = new Map<string, PlannedChange>();
+  for (const operation of changed) {
+    const source = operation.source;
+    if (!source || !remaining.has(source.id)) continue;
+    const chosen = moves.get(source.id);
+    const order = chosen?.source?.moveOrder;
+    if (!chosen || (source.moveOrder && (!order || precedesMove(source.moveOrder, order)))) {
+      moves.set(source.id, operation);
+    }
+  }
   const plan: PlannedChange[] = [];
-  for (const { id, operation } of changed) {
-    // A missing original can move to one destination. Further occurrences copy the same source.
-    if (id !== undefined && !remaining.delete(id)) operation.change.copy = true;
+  for (const operation of changed) {
+    if (operation.source) {
+      const { id } = operation.source;
+      if (moves.get(id) === operation) remaining.delete(id);
+      else operation.change.copy = true;
+    }
     plan.push(operation);
   }
   for (const entry of remaining.values()) {
-    plan.push({ directory: entry.directory.path, change: { name: originPath(entry), isDirectory: entry.isDirectory, remove: true } });
+    plan.push({ directory: entry.directory, directoryIdentity: entry.directoryIdentity, name: entry.name,
+      change: { name: originPath(entry), isDirectory: entry.isDirectory, remove: true } });
   }
   return plan;
 }
 
+export function hasDirectoryChanges(columns: Iterable<EditorState>, base: string) {
+  try { return planChanges(columns, base).length > 0; }
+  catch { return true; }
+}
+
 export function recordApplied(state: EditorState, applied: PlannedChange[], complete: boolean) {
   const previous = state.field(directoryLines);
-  const directory = previous.directory.path;
+  const directory = previous.directory;
   const origins = new Map(previous.origins);
   const originals = complete ? undefined : new Map([...previous.baseline.origins.values()].map((entry) => [entry.name, entry]));
   if (originals) {
-    for (const { directory: target, sourceDirectory, change: { from, name, copy, remove } } of applied) {
-      if (sourceDirectory === directory && from !== undefined && !copy) originals.delete(relativeEntryPath(directory, from));
-      if (target === directory && remove) originals.delete(relativeEntryPath(directory, name));
+    for (const { directory: target, name, source, change: { copy, remove } } of applied) {
+      if (source?.directory === directory && !copy) originals.delete(source.name);
+      if (target === directory && remove) originals.delete(name);
     }
   }
-  for (const { directory: target, line, change: { name, isDirectory } } of applied) {
+  for (const { directory: target, line, name, change: { isDirectory } } of applied) {
     if (target !== directory || line === undefined) continue;
-    const entry = originFor(previous.directory, { name: relativeEntryPath(directory, name), isDirectory });
+    const entry = originFor(directory, { name, isDirectory }, previous.baseline.identity);
     origins.set(line, entry);
     originals?.set(entry.name, entry);
   }
-  let baseline = { doc: state.doc, origins };
+  let baseline = { doc: state.doc, origins, identity: previous.baseline.identity };
   if (originals) {
     const ordered = new Set([...origins].sort(([left], [right]) => left - right)
       .filter(([, entry]) => entry.directory === previous.directory).map(([, entry]) => entry.name));
@@ -174,49 +206,66 @@ export function recordApplied(state: EditorState, applied: PlannedChange[], comp
       return entry ? [entry] : [];
     });
     baseline = { doc: entries.length ? Text.of(entries.map(entryText)) : Text.empty,
-      origins: new Map(entries.map((entry, index) => [index + 1, entry])) };
+      origins: new Map(entries.map((entry, index) => [index + 1, entry])), identity: previous.baseline.identity };
+    const updates = resetBuffer(state, { ...previous, baseline, origins: baseline.origins }, {
+      changes: { from: 0, to: state.doc.length, insert: baseline.doc },
+    });
+    updates.push(updates[1].state.update({
+      changes: { from: 0, to: baseline.doc.length, insert: state.doc },
+      effects: restoreOrigins.of(origins),
+      selection: state.selection,
+    }));
+    return updates;
   }
   return resetBuffer(state, { ...previous, baseline, origins });
 }
 
-export function DirectoryEditReview({ path, plan, applying, onBack, onApply }: { path: string; plan: PlannedChange[]; applying: boolean; onBack: () => void; onApply: () => void }) {
+export type DirectoryReviewState =
+  | { phase: 'waiting' }
+  | ({ phase: 'ready' | 'applying' } & DirectoryEditSnapshot)
+  | { phase: 'failed'; steps?: DirectoryChange[]; problem: string };
+
+export function DirectoryEditReview({ path, base, planned, state, onBack, onApply }: {
+  path: string; base: string; planned: DirectoryChange[]; state: DirectoryReviewState;
+  onBack: () => void; onApply: () => void;
+}) {
+  const dialog = useRef<HTMLDivElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
+  const { phase } = state;
+  const ready = phase === 'ready';
+  const applying = phase === 'applying';
   useLayoutEffect(() => {
-    const panel = confirm.current?.closest('.sidebar-panel');
-    const focus = () => confirm.current?.focus();
+    const panel = dialog.current?.closest('.sidebar-panel');
+    const focus = () => (confirm.current?.disabled ? dialog.current : confirm.current)?.focus();
     focus();
     panel?.addEventListener('wangcai:shown', focus);
     return () => panel?.removeEventListener('wangcai:shown', focus);
   }, []);
+  useLayoutEffect(() => {
+    if (phase === 'ready' && document.activeElement === dialog.current) confirm.current?.focus();
+    else if (phase === 'failed' && document.activeElement === document.body) dialog.current?.focus();
+  }, [phase]);
 
-  return <div className="file-edit-review" role="dialog" aria-label="文件变更预览" onKeyDown={(event) => {
-    if (applying || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
-    const action = event.key === 'Escape' || event.key === 'n' ? onBack : event.key === 'y' ? onApply : undefined;
-    if (!action) return;
-    event.preventDefault();
-    event.stopPropagation();
-    action();
-  }}>
-    <div className="file-edit-summary">
-      <strong>文件变更预览</strong>
-      {plan.some(({ change }) => change.remove) && <span>删除的条目会移到废纸篓</span>}
-      {plan.some(({ change }) => !change.remove && relativeEntryPath(path, change.name).includes('/')) && <span>缺少的上级目录会一并创建</span>}
-    </div>
-    <ul className="file-edit-changes">
-      {plan.map(({ change }) => {
-        const name = relativeEntryPath(path, change.name);
-        const from = change.from === undefined ? undefined : relativeEntryPath(path, change.from);
-        if (change.remove) return <li key={`-${change.name}`}>删除 {entryText({ ...change, name })}</li>;
-        if (from === undefined) return <li key={change.name}>新建 {entryText({ ...change, name })}</li>;
-        const sameDirectory = from.slice(0, from.lastIndexOf('/') + 1) === name.slice(0, name.lastIndexOf('/') + 1);
-        const action = change.copy ? '复制' : sameDirectory ? '重命名' : '移动';
-        return <li key={change.name}>{action} {entryText({ ...change, name: from })} → {entryText({ ...change, name })}</li>;
+  return <div ref={dialog} tabIndex={-1} className="file-edit-review" role="dialog" aria-label="文件变更预览">
+    <strong className="file-edit-summary">文件变更预览</strong>
+    {phase === 'waiting' ? <div className="file-edit-changes file-edit-problem" role="status">读取目录…</div> : <ul className="file-edit-changes">
+      {(state.steps ?? planned).map((change) => {
+        const destination = childOf(path, change.name);
+        const name = displayPath(base, destination);
+        const key = `${change.remove ? 'remove' : 'write'}:${change.name}`;
+        if (change.remove) return <li key={key}>移到废纸篓 {entryText({ ...change, name })}</li>;
+        if (change.from === undefined) return <li key={key}>新建 {entryText({ ...change, name })}</li>;
+        const source = childOf(path, change.from);
+        const action = change.copy ? '复制' : parentOf(source) === parentOf(destination) ? '重命名' : '移动';
+        const from = displayPath(base, source);
+        return <li key={key}>{action} {entryText({ ...change, name: from })} → {entryText({ ...change, name })}</li>;
       })}
-    </ul>
+    </ul>}
     <div className="file-edit-footer">
-      <button type="button" className="file-edit-button" title="取消 (Esc 或 n)" disabled={applying} onClick={onBack}>取消<kbd aria-hidden="true">Esc</kbd></button>
-      <button type="button" className="file-edit-button file-edit-primary" title="应用变更 (Enter 或 y)" ref={confirm} disabled={applying} onClick={onApply}>
-        {applying ? '正在应用…' : <>应用变更<kbd aria-hidden="true">Enter</kbd></>}
+      {phase === 'failed' && <div className="file-edit-problem" data-problem role="status">{state.problem}</div>}
+      <button type="button" className="file-edit-button" title="返回编辑 (Esc 或 n)" disabled={applying} onClick={onBack}>返回<kbd aria-hidden="true">Esc</kbd></button>
+      <button type="button" className="file-edit-button file-edit-primary" title="应用 (Enter 或 y)" ref={confirm} disabled={!ready} onClick={onApply}>
+        {applying ? '正在应用…' : <>应用<kbd aria-hidden="true">Enter</kbd></>}
       </button>
     </div>
   </div>;

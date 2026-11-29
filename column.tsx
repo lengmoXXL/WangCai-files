@@ -3,11 +3,11 @@ import { Decoration, EditorView, ViewPlugin, drawSelection, panels, type Decorat
 import { Vim, getCM, vim } from '@replit/codemirror-vim';
 import type { DirectoryEntry } from '@lengmoxxl/sdk';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { directoryEditing, directoryLines, bufferChanged, listedLines, originPath, resetBuffer, type DirectoryLocation } from './edit';
-import { entryText, type GitLetter } from './shared';
+import { directoryEditing, directoryLines, bufferChanged, hasDirectoryChanges, listedLines, originPath, resetBuffer, type DirectoryLocation } from './edit';
+import { entryText, type DirectoryListing, type GitLetter } from './shared';
 import { trackVimEntries } from './vim-registers';
 
-export type ColumnCommand = 'parent' | 'open' | 'download' | 'search' | 'review';
+export type ColumnCommand = 'parent' | 'open' | 'download' | 'upload' | 'search' | 'review';
 const commands = new Map<string, ColumnCommand>([
   ['H', 'parent'], ['<Left>', 'parent'],
   ['L', 'open'], ['<Right>', 'open'], ['<CR>', 'open'],
@@ -71,25 +71,31 @@ export const columnState = (buffer: EditorView | EditorState) => buffer instance
 type ColumnProps = Rows & {
   location: DirectoryLocation;
   bottomContainer: HTMLElement;
-  listing?: DirectoryEntry[];
+  listing?: DirectoryListing;
   active: boolean;
+  readOnly: boolean;
   target?: { name?: string; line?: number };
   buffers: ColumnBuffers;
   onFocus: (path: string) => void;
+  onBufferChange: (edited: boolean) => void;
   onCommand: (command: ColumnCommand, path: string, entry?: DirectoryEntry) => void;
   onMenu: (event: MouseEvent, path: string, entry: DirectoryEntry) => void;
 };
 
 export function FileColumn(props: ColumnProps) {
-  const { location, bottomContainer, buffers, listing, marks, opened, active, target } = props;
+  const { location, bottomContainer, buffers, listing, marks, opened, active, readOnly, target } = props;
   const { path } = location;
   const list = useRef<HTMLElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const [inserting, setInserting] = useState(false);
   const [hasContent, setHasContent] = useState(false);
-  const loaded = useRef<DirectoryEntry[]>(undefined);
+  const loaded = useRef<DirectoryListing>(undefined);
   const rowsConfig = useMemo(() => ({ marks, opened }), [marks, opened]);
-  const doc = useMemo(() => listing?.length ? Text.of(listing.map(entryText)) : Text.empty, [listing]);
+  const doc = useMemo(() => listing?.entries.length ? Text.of(listing.entries.map(entryText)) : Text.empty, [listing]);
+  const buffer = buffers.get(location);
+  const current = buffer && columnState(buffer);
+  const bufferDoc = current?.doc;
+  const bufferLines = current?.field(directoryLines);
   const applied = useRef<ColumnProps['target']>(undefined);
   const latest = useRef({ props, rowsConfig, doc });
   useLayoutEffect(() => { latest.current = { props, rowsConfig, doc }; });
@@ -141,15 +147,16 @@ export function FileColumn(props: ColumnProps) {
         EditorView.domEventObservers({
           focus: () => latest.current.props.onFocus(path),
         }),
-        EditorView.updateListener.of(({ startState, state }) => {
+        EditorView.updateListener.of(({ docChanged, startState, state }) => {
           const hasContent = state.doc.length > 0;
           if (hasContent !== (startState.doc.length > 0)) setHasContent(hasContent);
+          if (docChanged && (bufferChanged(startState) || bufferChanged(state))) latest.current.props.onBufferChange(true);
         }),
     ];
     const { props: initial, rowsConfig, doc } = latest.current;
     const saved = buffers.get(location);
     const restored = saved instanceof EditorState ? saved : undefined;
-    const extensions = columnConfig(rowsConfig, initial.listing !== undefined || restored !== undefined);
+    const extensions = columnConfig(rowsConfig, !initial.readOnly && (initial.listing !== undefined || restored !== undefined));
     const state = restored
       ? restored.update({ effects: [bindings.reconfigure(handlers), config.reconfigure(extensions)] }).state
       : EditorState.create({ doc, extensions: [config.of(extensions), bindings.of(handlers), directoryEditing,
@@ -157,12 +164,25 @@ export function FileColumn(props: ColumnProps) {
     const view = new EditorView({ state, parent: host.current! });
     const cm = getCM(view);
     if (cm) clipboard.connect(cm, view);
-    cm?.on('vim-mode-change', () => setInserting(Boolean(cm.state.vim?.insertMode)));
+    cm?.on('vim-mode-change', () => {
+      setInserting(Boolean(cm.state.vim?.insertMode));
+      latest.current.props.onBufferChange(false);
+    });
+    // Vim's native paste listener enters insert mode before its CodeMirror handlers run.
+    const paste = (event: ClipboardEvent) => {
+      const vim = cm?.state.vim;
+      if (!vim || vim.insertMode || vim.visualMode) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      latest.current.props.onCommand('upload', path);
+    };
+    view.contentDOM.addEventListener('paste', paste, true);
     loaded.current = restored ? undefined : initial.listing;
     setHasContent(state.doc.length > 0);
     buffers.set(location, view);
     if (restored) view.dispatch({ scrollIntoView: true });
     return () => {
+      view.contentDOM.removeEventListener('paste', paste, true);
       if (bufferChanged(view.state)) buffers.set(location, view.state.update({ effects: bindings.reconfigure([]) }).state);
       else buffers.delete(location);
       view.destroy();
@@ -173,7 +193,10 @@ export function FileColumn(props: ColumnProps) {
     const view = buffers.get(location) as EditorView;
     const { state } = view;
     const modified = bufferChanged(state);
-    const refresh = loaded.current !== listing && !getCM(view)?.state.vim?.insertMode && !modified;
+    const lines = state.field(directoryLines);
+    const replaced = listing?.identity !== lines.baseline.identity;
+    const refresh = loaded.current !== listing && !getCM(view)?.state.vim?.insertMode &&
+      (!modified || ((replaced || !doc.eq(lines.baseline.doc)) && !hasDirectoryChanges([state], path)));
     const changed = refresh && !doc.eq(state.doc);
     const head = state.selection.main.head;
     const line = state.doc.lineAt(head);
@@ -181,15 +204,15 @@ export function FileColumn(props: ColumnProps) {
     // Apply a search or reveal once its listing arrives. Later refreshes follow the live Vim cursor.
     const requested = target === applied.current ? undefined : target;
     const nextDoc = changed ? doc : state.doc;
-    const lines = state.field(directoryLines);
-    const nextLines = changed ? listedLines(doc, lines.directory, listing) : lines;
+    const nextLines = changed || (refresh && replaced) ? listedLines(doc, lines.directory, listing) : lines;
     const wanted = requested?.name ?? name;
     let number = Math.min(requested?.line ?? line.number, nextDoc.lines);
     if (requested?.line === undefined && wanted !== undefined && (changed || requested !== undefined)) {
       for (const [at, entry] of nextLines.origins) if (entry.name === wanted) { number = at; break; }
     }
-    const writable = listing !== undefined || modified;
-    if (writable) applied.current = target;
+    const available = listing !== undefined || modified;
+    const writable = available && !readOnly;
+    if (available) applied.current = target;
     const next = nextDoc.line(number);
     const selection = changed || number !== line.number
       ? { anchor: next.from + (name !== undefined && name === nextLines.origins.get(number)?.name ? Math.min(head - line.from, next.length) : 0) }
@@ -197,10 +220,10 @@ export function FileColumn(props: ColumnProps) {
     const effects = state.facet(rows) !== rowsConfig || state.readOnly === writable
       ? config.reconfigure(columnConfig(rowsConfig, writable)) : undefined;
     if (refresh) loaded.current = listing;
-    if (changed) {
-      view.update(resetBuffer(state, nextLines, { changes: { from: 0, to: state.doc.length, insert: doc }, selection, effects, scrollIntoView: true }));
+    if (nextLines !== lines) {
+      view.update(resetBuffer(state, nextLines, { changes: changed ? { from: 0, to: state.doc.length, insert: doc } : undefined, selection, effects, scrollIntoView: changed }));
     } else if (selection || effects) view.dispatch({ selection, effects, scrollIntoView: selection !== undefined });
-  }, [doc, hasContent, location, inserting, listing, rowsConfig, target, buffers]);
+  }, [doc, hasContent, location, inserting, listing, rowsConfig, target, buffers, bufferDoc, bufferLines, path, readOnly]);
 
   // CodeMirror draws a window of lines, so measure the listing for the column's width before fitting the columns.
   useLayoutEffect(() => {
@@ -220,9 +243,9 @@ export function FileColumn(props: ColumnProps) {
     element.style.width = `${width}px`;
   }, [doc]);
 
-  const empty = !listing?.length && !hasContent && !inserting;
+  const empty = !listing?.entries.length && !hasContent && !inserting;
   return <nav className="file-list" aria-label={path} data-active={active ? '' : undefined} data-empty={empty ? '' : undefined} ref={list}>
     <div className="file-view" ref={host} />
-    {empty && listing?.length === 0 && <div className="file-message file-empty">空目录</div>}
+    {empty && listing?.entries.length === 0 && <div className="file-message file-empty">空目录</div>}
   </nav>;
 }
