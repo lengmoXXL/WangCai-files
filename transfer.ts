@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { MachineConnection } from '@lengmoxxl/sdk';
 import type { MainContext } from '@lengmoxxl/sdk/channel';
-import { blockSize, localStorage, remoteStorage, resumeOffset, sourceChanged, type FileVersion, type TransferStorage } from './transfer-io';
+import { blockSize, localStorage, remoteStorage, resumeOffset, sourceChanged, type TransferStorage } from './transfer-io';
 import type { FileClick, TransferDirection, TransferState, TransferStatus } from './shared';
 
 type Machine = FileClick['machine'];
@@ -19,7 +19,7 @@ type Job = {
   source: string;
   destination: string;
   name: string;
-  version: FileVersion;
+  version: { size: number };
   candidate?: { index: number; path: string };
   leftovers?: string[];
   published?: string;
@@ -115,7 +115,7 @@ export async function createTransfers(context: MainContext, withConnection: UseC
       (saved.machine.env !== undefined && typeof saved.machine.env?.PATH !== 'string') ||
       !posix.isAbsolute(saved.source) || !posix.isAbsolute(saved.destination) ||
       !saved.name || saved.name === '.' || saved.name === '..' || posix.basename(saved.name) !== saved.name ||
-      !Number.isSafeInteger(saved.version?.size) || saved.version.size < 0 || typeof saved.version.stamp !== 'string' ||
+      !Number.isSafeInteger(saved.version?.size) || saved.version.size < 0 ||
       (saved.candidate !== undefined && (!Number.isSafeInteger(saved.candidate?.index) || saved.candidate.index < 0 ||
         posix.dirname(saved.candidate.path) !== saved.destination)) ||
       (saved.leftovers !== undefined && (!Array.isArray(saved.leftovers) || saved.leftovers.some((name) => typeof name !== 'string'))) ||
@@ -132,8 +132,8 @@ export async function createTransfers(context: MainContext, withConnection: UseC
   }
   let writtenBytes = job?.published ? job.version.size : undefined;
   if (job && !job.published && (job.direction === 'download' || !job.machine.host)) {
-    const partial = await localStorage.inspect(posix.join(stagingDirectory(job), 'data')).catch(() => null);
-    const saved = partial?.size ?? 0;
+    const partial = await localStorage.fileSize(posix.join(stagingDirectory(job), 'data')).catch(() => null);
+    const saved = partial ?? 0;
     if (partial !== null && saved <= job.version.size) writtenBytes = resumeOffset(saved, job.version.size);
   }
   let status = job ? describe(job, 'paused') : undefined;
@@ -229,25 +229,22 @@ export async function createTransfers(context: MainContext, withConnection: UseC
     const destination = download ? localStorage : remote;
     const stage = stagingDirectory(current);
     const part = posix.join(stage, 'data');
+    const size = current.version.size;
     if (!current.published && !current.candidate) {
       const checkSource = async () => {
-        const now = await source.inspect(current.source);
-        if (now?.size !== current.version.size || now.stamp !== current.version.stamp) {
-          throw new Error(sourceChanged);
-        }
+        if (await source.fileSize(current.source) !== size) throw new Error(sourceChanged);
       };
       await checkSource();
       if (download) await mkdir(current.destination, { recursive: true });
       await destination.prepare(stage);
-      const size = current.version.size;
-      const partial = await destination.inspect(part);
-      if (!partial || partial.size > size) throw new Error('传输临时文件已变化');
-      writtenBytes = resumeOffset(partial.size, size);
+      const partial = await destination.fileSize(part);
+      if (partial === undefined || partial > size) throw new Error('传输临时文件已变化');
+      writtenBytes = resumeOffset(partial, size);
       show(describe(current, pauseRequested ? 'pausing' : 'running'));
       let reported = 0;
       while (writtenBytes < size && !pauseRequested) {
         const length = Math.min(blockSize, size - writtenBytes);
-        const block = await source.read(current.source, writtenBytes, length, current.version);
+        const block = await source.read(current.source, writtenBytes, length);
         if (block.length !== length) throw new Error('源文件大小已变化');
         if (pauseRequested) break;
         await destination.write(part, writtenBytes, block);
@@ -263,7 +260,7 @@ export async function createTransfers(context: MainContext, withConnection: UseC
         return;
       }
     } else if (!current.published) {
-      writtenBytes = current.version.size;
+      writtenBytes = size;
     }
     show(describe(current, 'saving'));
     if (!current.published) {
@@ -279,7 +276,7 @@ export async function createTransfers(context: MainContext, withConnection: UseC
         // If publication succeeds but its reply is lost, retry this exact name.
         await save(current);
         const target = current.candidate.path;
-        const result = await destination.publish(part, target, current.version.size, disposal.signal);
+        const result = await destination.publish(part, target, size, disposal.signal);
         if (result === 'saved') {
           current.published = target;
           delete current.candidate;
@@ -329,9 +326,9 @@ export async function createTransfers(context: MainContext, withConnection: UseC
             await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
             await writeFile(source, snapshot, { flag: 'wx', mode: 0o600 });
           }
-          const version = await (download ? remote : localStorage).inspect(source);
-          if (!version || !Number.isSafeInteger(version.size)) throw new Error('无法读取源文件大小');
-          const current: Job = { id, direction, machine: owner, source, destination, name, version };
+          const size = await (download ? remote : localStorage).fileSize(source);
+          if (size === undefined || !Number.isSafeInteger(size)) throw new Error('无法读取源文件大小');
+          const current: Job = { id, direction, machine: owner, source, destination, name, version: { size } };
           await save(current);
           job = current;
           try { await copy(current, remote); }

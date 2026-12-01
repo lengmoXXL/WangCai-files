@@ -10,12 +10,10 @@ export const sourceChanged = '源文件已变化，请放弃这次传输后重�
 // Retry the last block if a disconnected write ended partway through it.
 export const resumeOffset = (saved: number, total: number) => saved === total ? saved : Math.floor(saved / blockSize) * blockSize;
 
-export type FileVersion = { size: number; stamp: string };
-
 export interface TransferStorage {
-  inspect(path: string): Promise<FileVersion | undefined>;
+  fileSize(path: string): Promise<number | undefined>;
   prepare(directory: string): Promise<void>;
-  read(path: string, offset: number, length: number, version: FileVersion): Promise<Uint8Array>;
+  read(path: string, offset: number, length: number): Promise<Uint8Array>;
   write(path: string, offset: number, data: Uint8Array): Promise<void>;
   fitsName(path: string): Promise<boolean>;
   publish(path: string, target: string, size: number, signal: AbortSignal): Promise<'saved' | 'occupied' | 'unclaimed'>;
@@ -26,15 +24,12 @@ export interface TransferStorage {
 const copyOwner = (directory: string, target: string) =>
   posix.join(directory, `copy-${createHash('sha256').update(target).digest('hex')}`);
 const fileIdentity = (info: BigIntStats) => `${info.dev}:${info.ino}`;
-const fileVersion = (info: BigIntStats): FileVersion => ({
-  size: Number(info.size), stamp: [fileIdentity(info), info.mtimeNs, info.ctimeNs].join(':'),
-});
 const missing = (error: NodeJS.ErrnoException) => {
   if (error.code !== 'ENOENT') throw error;
 };
 
 async function openRegular(path: string, flags: number) {
-  // Check the opened file because the name can be replaced after inspect().
+  // Check the opened file because the name can be replaced after checking its size.
   const file = await open(path, flags | constants.O_NONBLOCK);
   try {
     const info = await file.stat({ bigint: true });
@@ -67,11 +62,11 @@ async function writeAt(file: FileHandle, offset: number, data: Uint8Array) {
 }
 
 export const localStorage: TransferStorage = {
-  async inspect(path) {
-    const info = await stat(path, { bigint: true }).catch(missing);
+  async fileSize(path) {
+    const info = await stat(path).catch(missing);
     if (!info) return;
     if (!info.isFile()) throw new Error('只能传输普通文件');
-    return fileVersion(info);
+    return info.size;
   },
   async prepare(directory) {
     await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
@@ -84,13 +79,10 @@ export const localStorage: TransferStorage = {
     });
     if (!(await lstat(part)).isFile()) throw new Error('传输临时文件不可用');
   },
-  async read(path, offset, length, version) {
-    const { file, info } = await openRegular(path, constants.O_RDONLY);
-    try {
-      const opened = fileVersion(info);
-      if (opened.size !== version.size || opened.stamp !== version.stamp) throw new Error(sourceChanged);
-      return await readAt(file, offset, length);
-    } finally { await file.close(); }
+  async read(path, offset, length) {
+    const { file } = await openRegular(path, constants.O_RDONLY);
+    try { return await readAt(file, offset, length); }
+    finally { await file.close(); }
   },
   async write(path, offset, data) {
     const { file } = await openRegular(path, constants.O_RDWR | constants.O_NOFOLLOW);
@@ -178,26 +170,20 @@ function run([source, target]) {
   if (!$.NSFileManager.defaultManager.linkItemAtPathToPathError(source, target, null)) throw new Error('无法保存文件');
 }
 `;
-// macOS gives /dev/fd entries the devfs device number, even when the inode belongs to a different volume.
-const remoteIdentity = `
+const remoteFileSize = `
   system=$(uname -s)
+  size() {
+    if [ "$system" = Darwin ]; then stat -L -f '%z' "$1"; else stat -L -c '%s' -- "$1"; fi
+  }
+`;
+// macOS gives /dev/fd entries the devfs device number, even when the inode belongs to a different volume.
+const remoteFileInfo = `
+  ${remoteFileSize}
   identity() {
     if [ "$system" = Darwin ]; then
       stat -L -f '%i:%.9FB' "$1"
     else
       stat -L -c '%d:%i' -- "$1"
-    fi
-  }
-  size() {
-    if [ "$system" = Darwin ]; then stat -L -f '%z' "$1"; else stat -L -c '%s' -- "$1"; fi
-  }
-`;
-const remoteVersion = `
-  version() {
-    if [ "$(uname -s)" = Darwin ]; then
-      stat -L -f '%z %i:%.9FB:%.9Fm:%.9Fc' "$1"
-    else
-      stat -L -c '%s %d:%i:%y:%z' -- "$1"
     fi
   }
 `;
@@ -208,7 +194,7 @@ const checkCopyOwner = `
   [ -n "$owner" ] && [ "$owner" = "$current" ] || exit 1
 `;
 const openCopyTarget = `
-  ${remoteIdentity}
+  ${remoteFileInfo}
   ${checkCopyOwner}
   [ -f /dev/fd/3 ] || exit 1
   opened=$(identity /dev/fd/3) || exit 1
@@ -228,7 +214,7 @@ const openCopyOnMac = `
 
 export function remoteStorage(connection: MachineConnection): TransferStorage {
   const run = async (program: string, args: string[], accepted: number[] = []) => {
-    const result = await connection.subprocess.exec(program, args, { cwd: '/', env: { LC_ALL: 'C', TZ: 'UTC0' } });
+    const result = await connection.subprocess.exec(program, args, { cwd: '/', env: { LC_ALL: 'C' } });
     if (result.code !== 0 && !accepted.includes(result.code)) {
       throw new Error(Buffer.from(result.stderr).toString().trim() || '远端文件操作失败');
     }
@@ -246,19 +232,18 @@ export function remoteStorage(connection: MachineConnection): TransferStorage {
     exec /bin/sh -c "$5" sh "$1" "$2" "$3" "$4"
   `, [...args, `${openCopyTarget}\n${script}`, openCopyOnMac], accepted);
   return {
-    async inspect(path) {
+    async fileSize(path) {
       const result = await shell(`
-        ${remoteVersion}
+        ${remoteFileSize}
         [ -e "$1" ] || exit 3
         [ -f "$1" ] || { echo '只能传输普通文件' >&2; exit 1; }
-        version "$1"
+        size "$1"
       `, [path], [3]);
       if (result.code === 3) return;
       const value = Buffer.from(result.stdout).toString().trim();
-      const space = value.indexOf(' ');
-      const size = Number(value.slice(0, space));
-      if (space < 1 || !Number.isSafeInteger(size) || size < 0) throw new Error('无法读取远端文件大小');
-      return { size, stamp: value.slice(space + 1) };
+      const size = Number(value);
+      if (!value || !Number.isSafeInteger(size) || size < 0) throw new Error('无法读取远端文件大小');
+      return size;
     },
     async prepare(directory) {
       await shell(`
@@ -269,14 +254,13 @@ export function remoteStorage(connection: MachineConnection): TransferStorage {
         [ -f "$1/data" ]
       `, [directory]);
     },
-    async read(path, offset, _length, expected) {
+    async read(path, offset) {
       return (await shell(`
-        ${remoteVersion}
         [ -f "$1" ] || { echo '${sourceChanged}' >&2; exit 1; }
         exec 3<"$1"
-        [ -f /dev/fd/3 ] && [ "$(version /dev/fd/3)" = "$3" ] || { echo '${sourceChanged}' >&2; exit 1; }
+        [ -f /dev/fd/3 ] || { echo '${sourceChanged}' >&2; exit 1; }
         dd bs=${blockSize} skip="$2" count=1 <&3
-      `, [path, String(offset / blockSize), `${expected.size} ${expected.stamp}`])).stdout;
+      `, [path, String(offset / blockSize)])).stdout;
     },
     async write(path, offset, data) {
       const chunk = posix.join(posix.dirname(path), `chunk-${offset / blockSize}`);
@@ -292,7 +276,7 @@ export function remoteStorage(connection: MachineConnection): TransferStorage {
       signal.throwIfAborted();
       const marker = copyOwner(posix.dirname(path), target);
       const result = await shell(`
-        ${remoteIdentity}
+        ${remoteFileInfo}
         validate_stage() {
           [ -f "$1" ] && [ "$(size "$1")" = "$2" ] || { echo '传输临时文件已变化' >&2; exit 1; }
         }
@@ -361,7 +345,7 @@ export function remoteStorage(connection: MachineConnection): TransferStorage {
         `, [path, target, marker, String(offset / blockSize)]);
       }
       await shell(`
-        ${remoteIdentity}
+        ${remoteFileInfo}
         ${checkCopyOwner}
         [ "$(size "$2")" = "$4" ] || exit 1
         printf '%s\n' "$owner" > "$3.done"
@@ -371,7 +355,7 @@ export function remoteStorage(connection: MachineConnection): TransferStorage {
     async unfinished(directory, target) {
       const marker = copyOwner(directory, target);
       const left = await shell(`
-        ${remoteIdentity}
+        ${remoteFileInfo}
         if [ -f "$1" ] && [ ! -L "$1" ]; then
           if [ -s "$2" ]; then
             owner=$(cat "$2") || exit 1
