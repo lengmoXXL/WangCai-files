@@ -7,7 +7,7 @@ import type { TabRecord, UiContext } from '@lengmoxxl/sdk/channel';
 import { bindKeys, pressIn } from '@lengmoxxl/sdk/keys';
 import { FileColumn, columnState, type ColumnBuffers, type ColumnCommand } from './column';
 import { DirectoryEditReview, bufferChanged, directoryLines, hasDirectoryChanges, originPath, planChanges, recordApplied, type DirectoryLocation, type DirectoryReviewState, type PlannedChange } from './edit';
-import { changesDirectoryLocation, childOf, containsPath, directoryAfter, displayPath, entryText, machineKey, parentOf, relativeEntryPath, type DirectoryEditBinding, type DirectoryEditDirectory, type DirectoryEditPreview, type DirectoryEditRequest, type DirectoryEditResult, type DirectoryListing, type FileClick, type Font, type GitLetter, type GitStatus, type Settings, type TransferDirection } from './shared';
+import { changesDirectoryLocation, childOf, containsPath, directoryAfter, displayPath, entryText, machineKey, noticeDuration, parentOf, relativeEntryPath, type DirectoryEditBinding, type DirectoryEditDirectory, type DirectoryEditPreview, type DirectoryEditRequest, type DirectoryEditResult, type DirectoryListing, type FileClick, type Font, type GitLetter, type GitStatus, type Settings, type TransferDirection } from './shared';
 import { TransferFooter } from './transfer-footer';
 import './style.css';
 
@@ -152,7 +152,16 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
   const [vimPanels, setVimPanels] = useState<HTMLDivElement | null>(null);
   const drag = useRef<{ column: string; left: number; width: number }>(undefined);
   const pane = useRef<HTMLDivElement>(null);
-  const setEditMessage = (message: EditMessage) => { tab.message = message; tab.paint(); };
+  const setEditMessage = (message: EditMessage) => {
+    tab.message = message;
+    tab.paint();
+    if (message.problem) return;
+    setTimeout(() => {
+      if (tab.message !== message) return;
+      tab.message = undefined;
+      tab.paint();
+    }, noticeDuration);
+  };
   const onBufferChange = (edited: boolean) => {
     if (edited && tab.message?.machine === machine) tab.message = undefined;
     tab.paint();
@@ -242,7 +251,7 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
   const directoryBuffers = () => [...buffers].filter(([location]) => location.machine === machine).map(([, buffer]) => columnState(buffer));
   const activeBuffer = buffers.get(activeLocation);
   const mode = activeBuffer instanceof EditorView ? getCM(activeBuffer)?.state.vim : undefined;
-  const canPreview = !review && !tab.resolving && (!editMessage || editMessage.problem) && !mode?.insertMode && !mode?.visualMode &&
+  const canPreview = !review && !tab.resolving && !mode?.insertMode && !mode?.visualMode &&
     hasDirectoryChanges(directoryBuffers(), base);
   const matchesOf = (column: string, query: string) => {
     const needle = query.trim().toLowerCase();
@@ -680,14 +689,14 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
 function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?: string; tab: Tab }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [transferNotice, setTransferNotice] = useState('');
+  const [transferNotice, setTransferNotice] = useState<Error>();
   const startTransfer = (direction: TransferDirection, machine: FileClick['machine'], path: string) => {
-    setTransferNotice('');
-    void context.ui.request(direction, { machine, path }).catch((error: Error) => setTransferNotice(error.message));
+    setTransferNotice(undefined);
+    void context.ui.request(direction, { machine, path }).catch(setTransferNotice);
   };
   useEffect(() => {
     if (!transferNotice) return;
-    const timer = setTimeout(() => setTransferNotice(''), 4000);
+    const timer = setTimeout(() => setTransferNotice(undefined), noticeDuration);
     return () => clearTimeout(timer);
   }, [transferNotice]);
   // Following the workspace in front: a tab with no directory of its own starts at the workspace's, and every tab
@@ -720,7 +729,7 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
           navigate={(file, identity) => show(context, tab, file, undefined, identity)}
           startTransfer={startTransfer} />
       : <div className="file-message" role={error ? 'alert' : undefined}>{error || (loading ? '正在读取…' : '请选择一个已连接的终端')}</div>}
-    <TransferFooter context={context} notice={transferNotice} />
+    <TransferFooter context={context} notice={transferNotice?.message ?? ''} />
   </section>;
 }
 

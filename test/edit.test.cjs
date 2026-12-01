@@ -24,6 +24,9 @@ test('directory edits stay in the Vim buffer until the reviewed changes are appl
   await keyboard.press('Enter');
   await keyboard.press('=');
   await unchanged.waitFor();
+  await unchanged.waitFor({ state: 'detached', timeout: 6000 });
+  await keyboard.press('=');
+  await unchanged.waitFor();
   await keyboard.press('i');
   await keyboard.type('draft-');
   await entry(directory, 'draft-alpha.md').waitFor();

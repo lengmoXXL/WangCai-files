@@ -194,6 +194,7 @@ test('clipboard upload keeps Finder files and accepts PNG while rejecting multip
   await paste(clipboardURL('reference', target));
   await warning.waitFor();
   assert.deepEqual(readdirSync(target).sort(), [pngName, 'notes.txt', name]);
+  await page.locator('.file-transfer').waitFor({ state: 'detached', timeout: 6000 });
 }));
 
 test('a failed large download cleans its temporary data and leaves the next download usable', { timeout: 180000 },
@@ -279,6 +280,8 @@ test('exclusive copy handles failure and retry when a destination rejects hard l
     assert.deepEqual(readdirSync(downloads).sort(), ['sample-1.bin', 'sample.bin']);
     const partialSize = statSync(saved).size;
     assert.ok(partialSize > 0 && partialSize < size);
+    await page.waitForTimeout(4200);
+    assert.equal(await alert.isVisible(), true);
 
     await page.keyboard.press('D');
     await page.getByRole('status').getByText('sample-2.bin', { exact: true }).waitFor();

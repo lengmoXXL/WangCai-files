@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { MachineConnection } from '@lengmoxxl/sdk';
 import type { MainContext } from '@lengmoxxl/sdk/channel';
-import { blockSize, localStorage, remoteStorage, sourceChanged, type TransferStorage } from './transfer-io';
-import type { FileClick, TransferDirection, TransferStatus } from './shared';
+import { blockSize, localStorage, remoteStorage, sourceChanged, TransferPathProblem, type TransferStorage } from './transfer-io';
+import { noticeDuration, type FileClick, type TransferDirection, type TransferStatus } from './shared';
 
 type Machine = FileClick['machine'];
 type UseConnection = <T>(machine: Machine, run: (connection: MachineConnection) => Promise<T>) => Promise<T>;
@@ -91,15 +91,15 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
   let status: TransferStatus | null = null;
   let running: Promise<void> | undefined;
   let stageEntry: { directory: string; host?: string; name: string } | undefined;
-  let notice: ReturnType<typeof setTimeout> | undefined;
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   const disposal = new AbortController();
   const { signal } = disposal;
 
-  function show(next: TransferStatus | null) {
-    clearTimeout(notice);
+  function show(next: TransferStatus | null, transient = false) {
+    clearTimeout(noticeTimer);
     status = next && { ...next };
     context.ui.publish('transfer', status);
-    if (next?.phase === 'done' && !next.problem) notice = setTimeout(() => show(null), 4000);
+    if (transient) noticeTimer = setTimeout(() => show(null), noticeDuration);
   }
 
   async function useStorage<T>(machine: Machine, action: (storage: TransferStorage) => Promise<T>) {
@@ -175,10 +175,12 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
           catch { cleanupProblem = `临时目录未能清理 ${stage}`; }
         }
       });
-      show({ ...progress, phase: 'done', name: posix.basename(saved), path: saved, problem: cleanupProblem });
+      show({ ...progress, phase: 'done', name: posix.basename(saved), path: saved, problem: cleanupProblem }, !cleanupProblem);
     } catch (error) {
       const message = (error as Error).message;
-      show({ ...progress, phase: 'failed', problem: cleanupProblem ? `${message}。${cleanupProblem}` : message });
+      const problem = cleanupProblem ? `${message}。${cleanupProblem}` : message;
+      const transient = !cleanupProblem && !(error instanceof TransferPathProblem);
+      show({ ...progress, phase: 'failed', problem }, transient);
     }
   }
 
@@ -196,7 +198,7 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
     async dispose() {
       disposal.abort();
       await running?.catch(() => undefined);
-      clearTimeout(notice);
+      clearTimeout(noticeTimer);
     },
     hiddenEntry(machine: Machine, directory: string) {
       if (stageEntry?.directory === directory && (stageEntry.host || undefined) === (machine.host || undefined)) {

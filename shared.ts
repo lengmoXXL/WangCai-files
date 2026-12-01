@@ -63,6 +63,8 @@ export function directoryAfter(path: string, changes: DirectoryEffect[], aliases
   return { path, relocated, removed, followedLink };
 }
 
+export const noticeDuration = 4000;
+
 export type TransferDirection = 'download' | 'upload';
 export type TransferStatus = {
   direction: TransferDirection;
