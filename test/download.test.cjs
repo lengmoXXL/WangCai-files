@@ -13,10 +13,8 @@ test('a file is copied into the local Downloads from the cursor key or the right
   const directory = columnOf(page, home);
   await entry(directory, 'note.md').waitFor();
   const downloads = join(home, 'Downloads');
-  // A download is written after the file is made, so waiting for its bytes is what says the copy is complete.
-  const content = (name) => {
-    try { return readFileSync(join(downloads, name), 'utf8'); } catch { return ''; }
-  };
+  const done = page.getByRole('status').filter({ hasText: '下载完成' });
+  const content = (name) => readFileSync(join(downloads, name), 'utf8');
   // The cursor starts on the deepest column's first entry, which is the directory here, and a directory is not downloaded.
   await until(async () => (await cursor(page).count()) === 1);
   assert.deepEqual(await held(page), ['.config/', home]);
@@ -25,11 +23,13 @@ test('a file is copied into the local Downloads from the cursor key or the right
   await page.keyboard.press('G');
   assert.deepEqual(await held(page), ['note.md', home]);
   await page.keyboard.press('D');
-  await until(() => content('note.md') === '# Note\n');
+  await done.getByText('note.md', { exact: true }).waitFor();
+  assert.equal(content('note.md'), '# Note\n');
   assert.deepEqual(readdirSync(downloads).sort(), ['note.md'], 'the directory under the cursor copied nothing');
   // The name a download lands under is free by being numbered, so the file already there is left as it was.
   await page.keyboard.press('D');
-  await until(() => content('note-1.md') === '# Note\n');
+  await done.getByText('note-1.md', { exact: true }).waitFor();
+  assert.equal(content('note-1.md'), '# Note\n');
   assert.deepEqual(readdirSync(downloads).sort(), ['note-1.md', 'note.md']);
   assert.equal(content('note.md'), '# Note\n');
   // A right-click holds the row it landed on and offers the same download.
@@ -39,7 +39,8 @@ test('a file is copied into the local Downloads from the cursor key or the right
   assert.deepEqual(await held(page), ['alpha.md', home]);
   await page.screenshot({ path: 'test/output/screenshots/file-menu.png' });
   await menu.getByRole('menuitem', { name: '下载到 Downloads' }).click();
-  await until(() => content('alpha.md') === 'a\n');
+  await done.getByText('alpha.md', { exact: true }).waitFor();
+  assert.equal(content('alpha.md'), 'a\n');
   await menu.waitFor({ state: 'detached' });
   // A directory has nothing to take out of the machine, so its right-click opens no menu.
   await page.keyboard.press('Escape');
@@ -52,7 +53,7 @@ test('a file is copied into the local Downloads from the cursor key or the right
   writeFileSync(join(downloads, longName), 'keep this');
   await entry(directory, longName).click({ button: 'right', position: { x: 24, y: 6 } });
   await menu.getByRole('menuitem', { name: '下载到 Downloads' }).click();
-  await page.getByRole('status').getByText(numbered, { exact: true }).waitFor();
+  await done.getByText(numbered, { exact: true }).waitFor();
   assert.equal(content(numbered), 'long name');
   assert.equal(content(longName), 'keep this');
   assert.deepEqual(await shownPanel(page).getByRole('alert').count(), 0, 'a download that worked says so rather than alarming');

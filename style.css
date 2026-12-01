@@ -74,7 +74,6 @@
 .file-transfer-path { color: var(--wc-muted); overflow-wrap: anywhere; }
 .file-transfer progress { flex: 1; min-width: 0; height: 6px; accent-color: var(--wc-accent); }
 .file-transfer-bytes { color: var(--wc-muted); font-variant-numeric: tabular-nums; }
-.file-transfer-checkpoint { flex: 1; white-space: normal; color: var(--wc-muted); }
 .file-transfer-problem { color: var(--wc-red); overflow-wrap: anywhere; }
 
 .file-edit-button { flex-shrink: 0; padding: 3px 7px; border: 0; border-radius: 4px; color: var(--wc-foreground); background: transparent; font: inherit; cursor: pointer; }

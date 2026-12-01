@@ -74,7 +74,7 @@ export async function activate(context: MainContext) {
     }
   };
 
-  const transfers = await createTransfers(context, withConnection);
+  const transfers = createTransfers(context, withConnection);
   const handlers = ['list', 'resolve'].map((method) => context.ui.handle(method, ({ machine, path, workspaceId, base, knownDirectories }: {
     machine: FileClick['machine']; path?: string; workspaceId?: string; base?: string; knownDirectories?: DirectoryEditBinding[];
   }) =>
@@ -148,12 +148,7 @@ export async function activate(context: MainContext) {
     handlers.push(context.ui.handle(direction, ({ machine, path }: { machine: FileClick['machine']; path: string }) =>
       transfers.start(direction, machine, path)));
   }
-  handlers.push(
-    context.ui.handle('transfer-status', transfers.status),
-    context.ui.handle('transfer-pause', transfers.pause),
-    context.ui.handle('transfer-resume', transfers.resume),
-    context.ui.handle('transfer-discard', transfers.discard),
-  );
+  handlers.push(context.ui.handle('transfer-status', transfers.status));
 
   // One watch set per tab: the window keeps a tab per workspace, and a tab that stops showing something must not stop
   // another tab's watch.
@@ -196,8 +191,8 @@ export async function activate(context: MainContext) {
     for (const controller of pending) controller.abort();
     for (const watcher of watchers.values()) watcher.close();
     watchers.clear();
-    await Promise.allSettled(activeDirectoryEdits);
+    // Transfer cleanup may still need the remote connection after its handler is removed.
+    await Promise.allSettled([...activeDirectoryEdits, settling]);
     for (const release of releases) release();
-    await settling;
   };
 }

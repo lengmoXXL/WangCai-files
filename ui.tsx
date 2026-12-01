@@ -681,9 +681,9 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [transferNotice, setTransferNotice] = useState('');
-  const requestTransfer = (method: TransferDirection | 'transfer-pause' | 'transfer-resume' | 'transfer-discard', target?: { machine: FileClick['machine']; path: string }) => {
+  const startTransfer = (direction: TransferDirection, machine: FileClick['machine'], path: string) => {
     setTransferNotice('');
-    void context.ui.request(method, target).catch((error: Error) => setTransferNotice(error.message));
+    void context.ui.request(direction, { machine, path }).catch((error: Error) => setTransferNotice(error.message));
   };
   useEffect(() => {
     if (!transferNotice) return;
@@ -718,9 +718,9 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
     {directory
       ? <Picker context={context} directory={directory} workspace={tab.workspace?.path ?? ''} tab={tab}
           navigate={(file, identity) => show(context, tab, file, undefined, identity)}
-          startTransfer={(direction, machine, path) => requestTransfer(direction, { machine, path })} />
+          startTransfer={startTransfer} />
       : <div className="file-message" role={error ? 'alert' : undefined}>{error || (loading ? '正在读取…' : '请选择一个已连接的终端')}</div>}
-    <TransferFooter context={context} notice={transferNotice} onAction={(action) => requestTransfer(`transfer-${action}`)} />
+    <TransferFooter context={context} notice={transferNotice} />
   </section>;
 }
 
