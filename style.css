@@ -6,7 +6,7 @@
 .file-column-row { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 /* A widened column takes its room from the pane, which then scrolls sideways instead of dropping a column. */
 .file-column-row[data-resized] { overflow-x: auto; }
-.file-column { position: relative; flex: 0 0 auto; display: flex; width: max-content; min-width: 72px; max-width: 220px; border-right: 1px solid var(--wc-border); }
+.file-column { position: relative; flex: 0 0 auto; display: flex; width: max-content; min-width: 72px; max-width: 300px; border-right: 1px solid var(--wc-border); }
 .file-resize { position: absolute; top: 0; right: -3px; bottom: 0; width: 6px; cursor: col-resize; }
 /* The bar is thinner than the grab area, so the edge stays easy to catch. */
 .file-resize::after { content: ''; position: absolute; top: 0; right: 2px; bottom: 0; width: 2px; }
