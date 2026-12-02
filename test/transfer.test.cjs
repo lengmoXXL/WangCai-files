@@ -105,8 +105,7 @@ test('clipboard uploads text and a large file into the focused column', { timeou
     await page.waitForFunction(() => document.querySelector('progress[aria-label="上传进度"]')?.value > 0);
     const sent = await page.getByRole('progressbar', { name: '上传进度' }).evaluate((element) => element.value);
     assert.ok(sent > 0 && sent < size);
-    await page.getByRole('button', { name: /→ .*target/ }).press('Enter');
-    await page.getByText(target, { exact: true }).waitFor();
+    assert.equal(await page.locator('.file-transfer-target').getAttribute('title'), target);
     assert.equal(existsSync(join(target, 'large clipboard.bin')), false);
     await desktop.evaluate(() => globalThis.releaseTransferRead());
     await uploaded.getByText('large clipboard.bin', { exact: true }).waitFor();

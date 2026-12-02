@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DirectoryEntry, WorkspaceActive } from '@lengmoxxl/sdk';
 import type { TabRecord, UiContext } from '@lengmoxxl/sdk/channel';
-import { bindKeys, pressIn } from '@lengmoxxl/sdk/keys';
+import { bindKeys } from '@lengmoxxl/sdk/keys';
 import { FileColumn, columnState, type ColumnBuffers, type ColumnCommand } from './column';
 import { DirectoryEditReview, bufferChanged, directoryLines, hasDirectoryChanges, originPath, planChanges, recordApplied, type DirectoryLocation, type DirectoryReviewState, type PlannedChange } from './edit';
 import { changesDirectoryLocation, childOf, containsPath, directoryAfter, displayPath, entryText, machineKey, noticeDuration, parentOf, relativeEntryPath, type DirectoryEditBinding, type DirectoryEditDirectory, type DirectoryEditPreview, type DirectoryEditRequest, type DirectoryEditResult, type DirectoryListing, type FileClick, type Font, type GitLetter, type GitStatus, type Settings, type TransferDirection } from './shared';
@@ -599,7 +599,7 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
       { keys: '<Enter>', insert: true, run: closeSearch },
       { keys: '<Down>', insert: true, run: () => searchStep(1) },
       { keys: '<Up>', insert: true, run: () => searchStep(-1) },
-    ], { ignore: (event) => pressIn(event, '.file-transfer') });
+    ]);
   });
   const grab = (column: string) => (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();

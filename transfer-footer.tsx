@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { UiContext } from '@lengmoxxl/sdk/channel';
 import type { TransferStatus } from './shared';
 
@@ -25,24 +25,11 @@ export function TransferFooter({ context, notice }: {
   notice: string;
 }) {
   const [transfer, setTransfer] = useState<TransferStatus | null>(null);
-  const [expandedPath, setExpandedPath] = useState('');
-  const footer = useRef<HTMLDivElement>(null);
-  function returnFocus() {
-    const panel = footer.current?.closest<HTMLElement>('.sidebar-panel');
-    const review = panel?.querySelector<HTMLElement>('.file-edit-review');
-    const target = review?.querySelector<HTMLElement>('.file-edit-primary:not(:disabled)') ?? review ??
-      panel?.querySelector<HTMLInputElement>('.file-search input') ?? panel;
-    target?.focus();
-  }
   useEffect(() => {
     let current = true;
     let received = false;
     const off = context.ui.subscribe<TransferStatus | null>('transfer', (value) => {
       received = true;
-      if (!value) {
-        if (footer.current?.contains(document.activeElement)) returnFocus();
-        setExpandedPath('');
-      }
       setTransfer(value);
     });
     void context.ui.request<TransferStatus | null>('transfer-status').then((value) => {
@@ -61,27 +48,20 @@ export function TransferFooter({ context, notice }: {
   const progressValue = showBytes ? (total === 0 ? 1 : transferred) : undefined;
   const finished = phase === 'done' || phase === 'failed';
   const phaseLabel = {
-    running: `正在${label}`, saving: '正在保存', done: `${label}完成`, failed: `${label}失败`,
+    running: label, saving: '正在保存', done: `${label}完成`, failed: `${label}失败`,
   }[phase];
-  const location = destinationMachine ? `${destinationMachine} · ${destination}` : destination;
+  const prefix = destinationMachine ? `${destinationMachine} · ` : '';
+  const location = prefix + destination;
   const parts = destination.split('/').filter(Boolean);
   const shortPath = `${parts.length > 2 ? '…/' : '/'}${parts.slice(-2).join('/')}`;
-  const expanded = expandedPath === location;
+  const target = upload ? prefix + shortPath : 'Downloads';
   const message = transfer.problem || (finished ? '' : notice);
-  return <div className="file-transfer" ref={footer} onKeyDown={(event) => {
-    if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey) return;
-    event.preventDefault();
-    event.stopPropagation();
-    returnFocus();
-  }}>
+  return <div className="file-transfer">
     <div className="file-transfer-heading" role={finished ? 'status' : undefined}>
       <span>{phaseLabel}</span>
       <span className="file-transfer-name" title={path ?? name}>{name}</span>
-      {upload ? <button className="file-transfer-target file-edit-button" type="button" title={location} aria-expanded={expanded}
-        onClick={() => setExpandedPath(expanded ? '' : location)}>→ {destinationMachine ? `${destinationMachine} · ` : ''}{shortPath}</button>
-        : <span className="file-transfer-target" title={location}>→ Downloads</span>}
+      <span className="file-transfer-target" title={location}>→ {target}</span>
     </div>
-    {expanded && <div className="file-transfer-path">{location}</div>}
     {!finished && <div className="file-transfer-row">
       <progress aria-label={`${label}进度`} max={Math.max(total ?? 1, 1)} value={progressValue} />
       {showBytes && <span className="file-transfer-bytes">{bytes(transferred)} / {bytes(total)}</span>}
