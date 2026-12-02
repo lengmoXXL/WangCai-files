@@ -83,6 +83,7 @@ const watch = (context: UiContext, machine: FileClick['machine'], holder: string
 
 // The last name of a path, which is what sits under the path above it.
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+const searchNeedle = (query: string) => query.trim().toLowerCase();
 const editProblem = ({ base, request: { path } }: Review, problem: string) =>
   path === base ? problem : `${entryText({ name: displayPath(base, path), isDirectory: path !== '/' })} · ${problem}`;
 
@@ -254,7 +255,7 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
   const canPreview = !review && !tab.resolving && !mode?.insertMode && !mode?.visualMode &&
     hasDirectoryChanges(directoryBuffers(), base);
   const matchesOf = (column: string, query: string) => {
-    const needle = query.trim().toLowerCase();
+    const needle = searchNeedle(query);
     const buffer = buffers.get(locationAt(machine, column, buffers));
     const state = buffer && columnState(buffer);
     const doc = state && bufferChanged(state) ? state.doc : undefined;
@@ -643,7 +644,7 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
       <div className="file-base" title={review?.base ?? base}>{review?.base ?? base}</div>
       {search !== undefined && <div className="file-search">
         <input aria-label="搜索" placeholder="搜索本栏" spellCheck={false} autoFocus value={search.query} onChange={(event) => type(event.target.value)} />
-        <span className="file-search-count">{matches.length ? `${matchAt + 1}/${matches.length}` : '无匹配'}</span>
+        {searchNeedle(search.query) !== '' && <span className="file-search-count">{matches.length ? `${matchAt + 1}/${matches.length}` : '无匹配'}</span>}
       </div>}
     </div>
     <div className="file-column-row" ref={pane} hidden={review !== undefined} data-resized={widened ? '' : undefined} onPointerDown={() => {
@@ -662,6 +663,7 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
         return <div key={`${location.id}:${column}`} className="file-column" style={width === undefined ? undefined : { width, maxWidth: 'none' }}>
           <FileColumn location={location} bottomContainer={vimPanels} buffers={buffers} listing={listing} opened={shown[index + 1]} readOnly={readOnly || editingElsewhere}
             marks={git?.workspace === workspace ? git.marks : undefined} active={column === active}
+            search={search?.column === column ? { needle: searchNeedle(search.query), current: target?.column === column ? target.line : undefined } : undefined}
             target={target?.column === column ? target : undefined} onFocus={activate} onBufferChange={onBufferChange} onCommand={command} onMenu={openMenu} />
           <div className="file-resize" role="separator" aria-orientation="vertical" aria-label={`调整 ${column} 的宽度`} onPointerDown={grab(column)} onPointerMove={widen} onPointerUp={release} onPointerCancel={release} />
         </div>;

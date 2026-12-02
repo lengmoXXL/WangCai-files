@@ -14,7 +14,7 @@ const commands = new Map<string, ColumnCommand>([
   ['D', 'download'], ['/', 'search'], ['=', 'review'],
 ]);
 
-type Rows = { opened?: string; marks?: ReadonlyMap<string, GitLetter> };
+type Rows = { opened?: string; marks?: ReadonlyMap<string, GitLetter>; search?: { needle: string; current?: number } };
 const rows = Facet.define<Rows, Rows | undefined>({ combine: (values) => values[0] });
 const config = new Compartment();
 const bindings = new Compartment();
@@ -43,6 +43,8 @@ const rowMarks = ViewPlugin.fromClass(class {
     const first = doc.lineAt(view.viewport.from).number;
     const last = doc.lineAt(view.viewport.to).number;
     const marks = [];
+    const needle = config.search?.needle;
+    const current = config.search?.current;
     for (let number = first; number <= last; number += 1) {
       const { from, text } = doc.line(number);
       const entry = origins.get(number);
@@ -57,8 +59,14 @@ const rowMarks = ViewPlugin.fromClass(class {
       if (git) attributes['data-git'] = git;
       if (path && path === config.opened) attributes['aria-current'] = 'true';
       marks.push(Decoration.line({ attributes }).range(from));
+      if (needle) {
+        const lower = text.toLowerCase();
+        for (let at = lower.indexOf(needle); at !== -1; at = lower.indexOf(needle, at + needle.length)) {
+          marks.push(Decoration.mark({ class: number === current ? 'file-match file-match-current' : 'file-match' }).range(from + at, from + at + needle.length));
+        }
+      }
     }
-    return Decoration.set(marks);
+    return Decoration.set(marks, true);
   }
 }, { decorations: (plugin) => plugin.decorations });
 
@@ -83,14 +91,14 @@ type ColumnProps = Rows & {
 };
 
 export function FileColumn(props: ColumnProps) {
-  const { location, bottomContainer, buffers, listing, marks, opened, active, readOnly, target } = props;
+  const { location, bottomContainer, buffers, listing, marks, opened, active, readOnly, target, search } = props;
   const { path } = location;
   const list = useRef<HTMLElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const [inserting, setInserting] = useState(false);
   const [hasContent, setHasContent] = useState(false);
   const loaded = useRef<DirectoryListing>(undefined);
-  const rowsConfig = useMemo(() => ({ marks, opened }), [marks, opened]);
+  const rowsConfig = useMemo(() => ({ marks, opened, search }), [marks, opened, search]);
   const doc = useMemo(() => listing?.entries.length ? Text.of(listing.entries.map(entryText)) : Text.empty, [listing]);
   const buffer = buffers.get(location);
   const current = buffer && columnState(buffer);

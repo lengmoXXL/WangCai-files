@@ -20,6 +20,7 @@ test('the keys walk the columns, search tracks matches in the focused column, an
   const search = async (query) => {
     await page.keyboard.press('/');
     await searchField(page).waitFor();
+    assert.equal(await page.locator('.file-search-count').count(), 0, 'an empty query shows no count');
     await page.keyboard.type(query);
   };
   const boxGone = () => searchBox(page).waitFor({ state: 'detached' });
@@ -137,13 +138,17 @@ test('the keys walk the columns, search tracks matches in the focused column, an
   // `e` sits in both entries, so the arrows walk this level's two matches.
   await search('e');
   await until(async () => (await searchCount(page)) === '1/2');
+  assert.equal(await page.locator('.cm-line:has(.file-match)').count(), 2, 'both matches are highlighted');
+  assert.equal(await page.locator('.cm-line:has(.file-match-current)').count(), 1, 'the current match stands out');
   assert.deepEqual(await held(page), ['deep/', join(home, 'sub')]);
   await page.keyboard.press('ArrowDown');
   await until(async () => (await searchCount(page)) === '2/2');
+  assert.equal(await page.locator('.cm-line:has(.file-match-current)').textContent(), 'inside.md', 'the highlight follows the arrows');
   writeFileSync(join(home, 'sub/000.txt'), 'added during the search');
   await entry(sub, '000.txt').waitFor();
   assert.equal(await searchCount(page), '2/2');
   await closeSearch();
+  assert.equal(await page.locator('.file-match').count(), 0, 'closing the box clears the highlights');
   assert.deepEqual(await held(page), ['inside.md', join(home, 'sub')], 'closing the box leaves the cursor where the arrows put it');
   // A click closes the box, because the pointer goes down on the pane before the entry is clicked.
   await search('md');

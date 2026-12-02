@@ -37,6 +37,8 @@
   content: ''; position: absolute; inset: 0; z-index: -4; background: var(--wc-overlay); pointer-events: none;
 }
 .file-view .cm-line[aria-current]::before { background: var(--wc-selection); }
+.file-view .file-match { background: var(--wc-selection); }
+.file-view .file-match-current { background: var(--wc-accent); color: var(--wc-background); }
 .file-list:not([data-active]) .cm-vimCursorLayer, .file-list[data-empty] .cm-vimCursorLayer { display: none; }
 .file-view .cm-editor.cm-focused .cm-fat-cursor { background: var(--wc-cursor); color: var(--wc-background) !important; }
 .file-view .cm-editor:not(.cm-focused) .cm-fat-cursor { outline-color: var(--wc-cursor); }
