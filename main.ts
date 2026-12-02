@@ -87,8 +87,7 @@ export async function activate(context: MainContext) {
         return { type: stat.isDirectory ? 'directory' : 'file', machine, path: resolved };
       }
       const directory = path ?? await context.request<string>(workspaceAlias, 'cwd', { workspaceId });
-      const identity = await directoryIdentity(connection, directory);
-      const entries = await connection.fs.readDirectory(directory);
+      const [identity, entries] = await Promise.all([directoryIdentity(connection, directory), connection.fs.readDirectory(directory)]);
       const hidden = transfers.hiddenEntry(machine, directory);
       entries.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name));
       return { identity, entries: hidden ? entries.filter((entry) => entry.name !== hidden) : entries };
