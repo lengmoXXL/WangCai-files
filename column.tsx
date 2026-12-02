@@ -168,7 +168,7 @@ export function FileColumn(props: ColumnProps) {
     const state = restored
       ? restored.update({ effects: [bindings.reconfigure(handlers), config.reconfigure(extensions)] }).state
       : EditorState.create({ doc, extensions: [config.of(extensions), bindings.of(handlers), directoryEditing,
-        directoryLines.init(() => listedLines(doc, location, initial.listing)), drawSelection(), rowMarks] });
+        directoryLines.init(() => listedLines(doc, location, initial.listing)), EditorState.allowMultipleSelections.of(true), drawSelection(), rowMarks] });
     const view = new EditorView({ state, parent: host.current! });
     const cm = getCM(view);
     if (cm) clipboard.connect(cm, view);

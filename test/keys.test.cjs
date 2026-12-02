@@ -150,6 +150,11 @@ test('the keys walk the columns, search tracks matches in the focused column, an
   await closeSearch();
   assert.equal(await page.locator('.file-match').count(), 0, 'closing the box clears the highlights');
   assert.deepEqual(await held(page), ['inside.md', join(home, 'sub')], 'closing the box leaves the cursor where the arrows put it');
+  // Ctrl+V selects a vertical block: one selection per row it spans.
+  await page.keyboard.press('Control+v');
+  await page.keyboard.press('k');
+  await until(async () => (await shownPanel(page).locator('.file-list[data-active] .cm-selectionBackground').count()) === 2);
+  await page.keyboard.press('Escape');
   // A click closes the box, because the pointer goes down on the pane before the entry is clicked.
   await search('md');
   await entry(directory, 'sub/').click();
