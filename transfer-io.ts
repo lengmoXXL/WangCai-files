@@ -7,8 +7,6 @@ import type { MachineConnection } from '@lengmoxxl/sdk';
 export const blockSize = 4 * 1024 * 1024;
 export const sourceChanged = '源文件已变化，请重新传输';
 
-export class TransferPathProblem extends Error {}
-
 export interface TransferStorage {
   fileSize(path: string): Promise<number | undefined>;
   prepare(directory: string): Promise<void>;
@@ -113,7 +111,7 @@ export const localStorage: TransferStorage = {
     }
     const closed = await Promise.allSettled([file.close(), staged?.close()]);
     failure ??= closed.find(result => result.status === 'rejected')?.reason;
-    if (failure) throw new TransferPathProblem(`${(failure as Error).message}。目标可能留有未完成的文件 ${target}`, { cause: failure });
+    if (failure) throw new Error(`${(failure as Error).message}。目标可能留有未完成的文件 ${target}`, { cause: failure });
     return true;
   },
   clean: (directory) => rm(directory, { recursive: true, force: true }),
@@ -162,7 +160,7 @@ const openCopyOnMac = `
 export function remoteStorage(connection: MachineConnection): TransferStorage {
   const run = async (program: string, args: string[], accepted: number[] = [], uncertain?: string) => {
     const result = await connection.subprocess.exec(program, args, { cwd: '/', env: { LC_ALL: 'C' } }).catch((error: Error) => {
-      if (uncertain) throw new TransferPathProblem(`${error.message}。${uncertain}`, { cause: error });
+      if (uncertain) throw new Error(`${error.message}。${uncertain}`, { cause: error });
       throw error;
     });
     if (result.code !== 0 && !accepted.includes(result.code)) {
@@ -248,7 +246,7 @@ export function remoteStorage(connection: MachineConnection): TransferStorage {
         if [ -e "$2" ] || [ -L "$2" ]; then exit 3; fi
         exit 1
       `, [path, target, linkOnMac, String(length)], [3, 4, 5], `无法确认远端保存结果 ${target}`);
-      if (result.code === 5) throw new TransferPathProblem(Buffer.from(result.stderr).toString().trim());
+      if (result.code === 5) throw new Error(Buffer.from(result.stderr).toString().trim());
       if (result.code !== 4) return result.code === 0;
       const owner = Buffer.from(result.stdout).toString().trim();
       try {
@@ -265,7 +263,7 @@ export function remoteStorage(connection: MachineConnection): TransferStorage {
           [ "$(size "$1")" = "$3" ] || { echo '传输目标已变化' >&2; exit 1; }
         `, [target, owner, String(length)]);
       } catch (error) {
-        throw new TransferPathProblem(`${(error as Error).message}。远端目标可能留有未完成的文件 ${target}`, { cause: error });
+        throw new Error(`${(error as Error).message}。远端目标可能留有未完成的文件 ${target}`, { cause: error });
       }
       return true;
     },

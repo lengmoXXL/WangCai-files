@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { MachineConnection } from '@lengmoxxl/sdk';
 import type { MainContext } from '@lengmoxxl/sdk/channel';
-import { blockSize, localStorage, remoteStorage, sourceChanged, TransferPathProblem, type TransferStorage } from './transfer-io';
-import { noticeDuration, type FileClick, type TransferDirection, type TransferStatus } from './shared';
+import { blockSize, localStorage, remoteStorage, sourceChanged, type TransferStorage } from './transfer-io';
+import type { FileClick, TransferDirection, TransferStatus } from './shared';
 
 type Machine = FileClick['machine'];
 type UseConnection = <T>(machine: Machine, run: (connection: MachineConnection) => Promise<T>) => Promise<T>;
@@ -87,19 +87,24 @@ function numberedName(name: string, number: number, limit = Infinity) {
   return `${stem.slice(0, end)}${ending}`;
 }
 
+// The failure text as the user reads it: a lost connection says what to do.
+function transferMessage(message: string) {
+  for (const disconnected of ['Machine is not connected.', 'Disconnected. Reconnecting…', 'Connection lost; input was not replayed.']) {
+    if (message === disconnected || message.startsWith(`${disconnected}。`)) return `连接已断开，请重连后重试${message.slice(disconnected.length)}`;
+  }
+  return message;
+}
+
 export function createTransfers(context: MainContext, withConnection: UseConnection) {
   let status: TransferStatus | null = null;
   let running: Promise<void> | undefined;
   let stageEntry: { directory: string; host?: string; name: string } | undefined;
-  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   const disposal = new AbortController();
   const { signal } = disposal;
 
-  function show(next: TransferStatus | null, transient = false) {
-    clearTimeout(noticeTimer);
+  function show(next: TransferStatus | null) {
     status = next && { ...next };
     context.ui.publish('transfer', status);
-    if (transient) noticeTimer = setTimeout(() => show(null), noticeDuration);
   }
 
   async function useStorage<T>(machine: Machine, action: (storage: TransferStorage) => Promise<T>) {
@@ -128,7 +133,6 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
       destinationMachine: !download && machine.host ? machine.name : undefined, bytes: 0,
     };
     show(progress);
-    let cleanupProblem: string | undefined;
     try {
       const input: TransferInput = download ? { path, name: progress.name } : await clipboardContent(id);
       progress.name = input.name;
@@ -172,22 +176,20 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
           }
         } finally {
           try { await target.clean(stage); }
-          catch { cleanupProblem = `临时目录未能清理 ${stage}`; }
+          catch { context.notify.warn(`临时目录未能清理 ${stage}`); }
         }
       });
-      show({ ...progress, phase: 'done', name: posix.basename(saved), path: saved, problem: cleanupProblem }, !cleanupProblem);
+      show({ ...progress, phase: 'done', name: posix.basename(saved), path: saved });
     } catch (error) {
-      const message = (error as Error).message;
-      const problem = cleanupProblem ? `${message}。${cleanupProblem}` : message;
-      const transient = !cleanupProblem && !(error instanceof TransferPathProblem);
-      show({ ...progress, phase: 'failed', problem }, transient);
+      context.notify.error(transferMessage((error as Error).message));
+      show(null);
     }
   }
 
   return {
     start(direction: TransferDirection, machine: Machine, path: string) {
-      if (running) throw new Error('正在传输一个文件');
-      if (!posix.isAbsolute(path)) throw new Error('传输路径必须是绝对路径');
+      if (running) { context.notify.warn('正在传输一个文件'); return; }
+      if (!posix.isAbsolute(path)) { context.notify.warn('传输路径必须是绝对路径'); return; }
       running = Promise.resolve().then(() => transfer(direction, machine, path)).finally(() => {
         running = undefined;
         stageEntry = undefined;
@@ -198,7 +200,6 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
     async dispose() {
       disposal.abort();
       await running?.catch(() => undefined);
-      clearTimeout(noticeTimer);
     },
     hiddenEntry(machine: Machine, directory: string) {
       if (stageEntry?.directory === directory && (stageEntry.host || undefined) === (machine.host || undefined)) {

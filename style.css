@@ -1,6 +1,8 @@
 .file-browser { height: 100%; display: flex; flex-direction: column; color: var(--wc-foreground); font-size: 12px; }
 .file-browser, .file-browser * { box-sizing: border-box; }
 .file-message { flex: 1; min-height: 0; overflow: auto; padding: 16px; color: var(--wc-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-message-retry { padding: 0; border: 0; background: transparent; color: var(--wc-muted); font: inherit; text-align: left; cursor: pointer; }
+.file-message-retry:hover { color: var(--wc-foreground); }
 .file-columns { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 
 .file-column-row { flex: 1; min-height: 0; display: flex; overflow: hidden; }
@@ -47,6 +49,9 @@
 .file-view .cm-line[data-git=A], .file-view .cm-line[data-git=R], .file-view .cm-line[data-git=C], .file-view .cm-line[data-git=U] { color: var(--wc-green); }
 .file-view .cm-line[data-git=D], .file-view .cm-line[data-git='!'] { color: var(--wc-red); }
 .file-empty { position: absolute; top: 0; left: 0; pointer-events: none; }
+/* A failed read keeps the column's cached rows; the cue sits at its foot and retries the read when clicked. */
+.file-failed { position: absolute; bottom: 0; left: 0; max-width: 100%; padding: 4px 8px; border: 0; border-top: 1px solid var(--wc-border); background: var(--wc-background); color: var(--wc-red); font: inherit; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
+.file-failed:hover { color: var(--wc-foreground); }
 .file-vim-panels { flex-shrink: 0; }
 .file-columns > .file-vim-panels > .cm-panels { background: var(--wc-background); color: var(--wc-foreground); border-top: 1px solid var(--wc-border); }
 .file-vim-panels > .cm-panels:not(:last-child) { display: none; }
@@ -75,7 +80,6 @@
 .file-transfer-target { max-width: 40%; color: var(--wc-muted); }
 .file-transfer progress { flex: 1; min-width: 0; height: 6px; accent-color: var(--wc-accent); }
 .file-transfer-bytes { color: var(--wc-muted); font-variant-numeric: tabular-nums; }
-.file-transfer-problem { color: var(--wc-red); overflow-wrap: anywhere; }
 
 .file-edit-button { flex-shrink: 0; padding: 3px 7px; border: 0; border-radius: 4px; color: var(--wc-foreground); background: transparent; font: inherit; cursor: pointer; }
 .file-edit-button:hover:not(:disabled, [aria-disabled=true]), .file-edit-primary { background: var(--wc-overlay); }
@@ -89,5 +93,3 @@
 .file-edit-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; padding: 4px 6px; border-top: 1px solid var(--wc-border); }
 .file-edit-footer[data-editing] { justify-content: flex-start; }
 .file-edit-problem { padding: 4px 8px; color: var(--wc-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-.file-edit-footer .file-edit-problem { flex: 1; min-width: 0; padding: 0 2px; }
-.file-edit-problem[data-problem] { color: var(--wc-red); }

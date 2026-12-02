@@ -18,7 +18,7 @@ test('directory edits stay in the Vim buffer until the reviewed changes are appl
   const buffer = directory.locator('.cm-content');
   const review = page.getByRole('dialog', { name: '文件变更预览' });
   const preview = page.getByRole('button', { name: '预览', exact: true });
-  const unchanged = page.getByText('没有目录变更', { exact: true });
+  const unchanged = page.locator('.notification.info', { hasText: '没有目录变更' });
   await keyboard.press('/');
   await searchField(page).fill('alpha.md');
   await keyboard.press('Enter');
@@ -101,8 +101,10 @@ test('directory edits stay in the Vim buffer until the reviewed changes are appl
   await review.getByText('重命名 beta.md → beta.txt', { exact: true }).waitFor();
   writeFileSync(join(home, 'beta.txt'), 'from outside the draft');
   await review.getByRole('button', { name: '应用', exact: true }).click();
-  await review.getByText('目录中已有同名条目：beta.txt', { exact: true }).waitFor();
+  await page.locator('.notification.error', { hasText: '目录中已有同名条目：beta.txt' }).waitFor();
   assert.equal(await review.getByRole('button', { name: '应用', exact: true }).isDisabled(), true);
+  // The failed phase says so, rather than looking like a preview still being prepared.
+  await review.getByText('应用失败，返回编辑后可重新预览', { exact: true }).waitFor();
   assert.equal(readFileSync(join(home, 'beta.txt'), 'utf8'), 'from outside the draft');
   assert.ok(!existsSync(join(home, 'alpha.txt')));
   await keyboard.press('Escape');
@@ -140,14 +142,15 @@ test('directory edits stay in the Vim buffer until the reviewed changes are appl
   await keyboard.press('Escape');
   await keyboard.press('=');
   await review.getByRole('button', { name: '应用', exact: true }).click();
-  await page.getByRole('status').filter({ hasText: /^已应用 1 项。.*已新建 fresh\// }).waitFor();
+  // The card also carries the plugin's name, so an anchored message matches the text element alone.
+  await page.locator('.notification.error .notification-text', { hasText: /^已应用 1 项。.*已新建 fresh\// }).waitFor();
   assert.equal(statSync(join(home, 'new-dir/created.txt')).size, 0);
   assert.ok(statSync(join(home, 'new-dir/fresh')).isDirectory());
 
   await keyboard.press('u');
   await entry(columnOf(page, join(home, 'new-dir')), 'fresh/').waitFor();
   await keyboard.press('=');
-  await page.getByText('没有目录变更', { exact: true }).waitFor();
+  await page.locator('.notification.info', { hasText: '没有目录变更' }).waitFor();
   assert.equal(statSync(join(home, 'new-dir/created.txt')).size, 0);
   await keyboard.press('o');
   await keyboard.type('try-again.txt');
@@ -210,7 +213,7 @@ test('nested paths create shared directories and preview moves for keyboard conf
 
   writeFileSync(join(home, 'abc'), 'blocks the parent path');
   await keyboard.press('=');
-  await review.getByRole('status').filter({ hasText: '上级路径被文件占用：abc' }).waitFor();
+  await page.locator('.notification.error', { hasText: '上级路径被文件占用：abc' }).waitFor();
   await keyboard.press('Escape');
   await review.waitFor({ state: 'detached' });
   assert.equal(readFileSync(join(home, 'notes.md'), 'utf8'), 'move me');
@@ -234,7 +237,7 @@ test('nested paths create shared directories and preview moves for keyboard conf
   await entry(directory, 'abc/').click();
   await entry(columnOf(page, join(home, 'abc')), 'notes.md').waitFor();
   await keyboard.press('=');
-  const invalid = page.getByRole('status').filter({ hasText: /^\.\/ 第 \d+ 行路径无效：\.\.\/invalid$/ });
+  const invalid = page.locator('.notification.error .notification-text', { hasText: /^\.\/ 第 \d+ 行路径无效：\.\.\/invalid$/ });
   await invalid.waitFor();
   await keyboard.press('H');
   await keyboard.press('u');
@@ -267,8 +270,9 @@ test('preview detects dangling entries and rejects copying into the source direc
   await keyboard.type('yypccalias/staged/copy/');
   await keyboard.press('Escape');
   await keyboard.press('=');
-  await review.getByText('目标位于源路径下：Folder/', { exact: true }).waitFor();
+  await page.locator('.notification.error', { hasText: '目标位于源路径下：Folder/' }).waitFor();
   assert.equal(await review.getByRole('button', { name: '应用', exact: true }).isDisabled(), true);
+  await review.getByText('预览失败，返回编辑后可重新预览', { exact: true }).waitFor();
   assert.ok(!existsSync(join(home, 'Folder/deep/staged')));
   assert.deepEqual(errors, []);
 }));
@@ -425,13 +429,14 @@ test('an existing review cannot apply to a replacement directory with the same n
   renameSync(docs, moved);
   renameSync(spare, docs);
   await page.keyboard.press('Enter');
-  const changed = review.getByRole('status').filter({ hasText: '目录已变化，请重新编辑' });
+  const changed = page.locator('.notification.error', { hasText: '目录已变化，请重新编辑' });
   await changed.waitFor();
   assert.equal(readFileSync(join(moved, 'notes.md'), 'utf8'), 'original');
   assert.equal(readFileSync(join(docs, 'notes.md'), 'utf8'), 'replacement');
   assert.ok(!existsSync(join(docs, 'renamed.md')));
   await page.keyboard.press('Escape');
   await review.waitFor({ state: 'detached' });
+  await changed.waitFor({ state: 'detached' });
   await page.keyboard.press('=');
   await changed.waitFor();
   assert.deepEqual(errors, []);
@@ -532,7 +537,7 @@ test('linewise yank and paste copies file and directory contents after reopening
   assert.equal(await review.getByRole('listitem').count(), 3);
   writeFileSync(join(destination, 'note.md'), 'occupied');
   await keyboard.press('y');
-  await page.getByRole('status').filter({ hasText: '目录中已有同名条目' }).waitFor();
+  await page.locator('.notification.error', { hasText: '目录中已有同名条目' }).waitFor();
   assert.equal(readFileSync(join(destination, 'note.md'), 'utf8'), 'occupied');
   assert.ok(!existsSync(join(destination, 'folder')));
   assert.ok(!existsSync(join(source, 'from-buffer.md')));
@@ -693,7 +698,7 @@ test('an edited buffer is included after reopening Files at a directory that was
   rmdirSync(removed);
   await keyboard.press('Control+Space');
   await keyboard.press('f');
-  await page.locator('.file-columns').getByRole('alert').waitFor();
+  await page.locator('.notification.error').first().waitFor();
   await keyboard.press('=');
   const review = page.getByRole('dialog', { name: '文件变更预览' });
   await review.getByText('重命名 sub/note.md → sub/draft-note.md', { exact: true }).waitFor();
@@ -704,7 +709,7 @@ test('an edited buffer is included after reopening Files at a directory that was
   await keyboard.press('u');
   await entry(child, 'note.md').waitFor();
   await keyboard.press('=');
-  await page.getByText('没有目录变更', { exact: true }).waitFor();
+  await page.locator('.notification.info', { hasText: '没有目录变更' }).waitFor();
   assert.deepEqual(errors, []);
 }));
 
@@ -839,7 +844,7 @@ test('Vim sort, repeat and Ex commands preserve file IDs', { timeout: 180000 }, 
   assert.deepEqual(await names(from), [...files].reverse());
   assert.equal(await page.getByRole('button', { name: '预览', exact: true }).count(), 0);
   await keyboard.press('=');
-  await page.getByText('没有目录变更', { exact: true }).waitFor();
+  await page.locator('.notification.info', { hasText: '没有目录变更' }).waitFor();
   await keyboard.type('otemporary.md');
   await keyboard.press('Escape');
   writeFileSync(join(source, 'external.md'), 'new listing');

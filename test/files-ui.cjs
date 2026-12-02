@@ -45,9 +45,6 @@ const editorTab = (page) => viewTab(page, '编辑器');
 const shownPanel = (page) => page.locator('.sidebar-panel:visible');
 const filesPanels = (page) => page.locator('.sidebar-panel[data-plugin=files]');
 
-// The message the editor shows for a path it cannot read, which is where clicking one here ends up.
-const alert = (page) => page.getByRole('alert');
-
 // A file or directory link clicked in a terminal, which is the event a file of a column is sent on as well.
 const clickFile = (page, file) => page.evaluate((click) => window.wangcai.call('publish', 'onclick', click), file);
 // A reveal asked for a file, which is the event the editor's `<leader>gf` sends: the directory is shown and the file held.
@@ -121,7 +118,6 @@ module.exports = {
   editorTab,
   shownPanel,
   filesPanels,
-  alert,
   clickFile,
   revealFile,
   createWorkspace,

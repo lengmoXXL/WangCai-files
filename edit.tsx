@@ -223,7 +223,7 @@ export function recordApplied(state: EditorState, applied: PlannedChange[], comp
 export type DirectoryReviewState =
   | { phase: 'waiting' }
   | ({ phase: 'ready' | 'applying' } & DirectoryEditSnapshot)
-  | { phase: 'failed'; steps?: DirectoryChange[]; problem: string };
+  | { phase: 'failed'; steps?: DirectoryChange[] };
 
 export function DirectoryEditReview({ path, base, planned, state, onBack, onApply }: {
   path: string; base: string; planned: DirectoryChange[]; state: DirectoryReviewState;
@@ -261,8 +261,8 @@ export function DirectoryEditReview({ path, base, planned, state, onBack, onAppl
         return <li key={key}>{action} {entryText({ ...change, name: from })} → {entryText({ ...change, name })}</li>;
       })}
     </ul>}
+    {phase === 'failed' && <div className="file-edit-problem" role="status">{state.steps ? '应用失败' : '预览失败'}，返回编辑后可重新预览</div>}
     <div className="file-edit-footer">
-      {phase === 'failed' && <div className="file-edit-problem" data-problem role="status">{state.problem}</div>}
       <button type="button" className="file-edit-button" title="返回编辑 (Esc 或 n)" disabled={applying} onClick={onBack}>返回<kbd aria-hidden="true">Esc</kbd></button>
       <button type="button" className="file-edit-button file-edit-primary" title="应用 (Enter 或 y)" ref={confirm} disabled={!ready} onClick={onApply}>
         {applying ? '正在应用…' : <>应用<kbd aria-hidden="true">Enter</kbd></>}

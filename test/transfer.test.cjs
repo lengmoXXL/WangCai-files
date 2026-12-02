@@ -63,7 +63,7 @@ test('a large download reports progress and saves without replacing an existing 
     assert.ok(await progress.evaluate(element => element.value < element.max));
     assert.equal(existsSync(saved), false);
     await page.keyboard.press('D');
-    await page.getByRole('alert').getByText('正在传输一个文件', { exact: true }).waitFor();
+    await page.locator('.notification.warn', { hasText: '正在传输一个文件' }).waitFor();
     await desktop.evaluate(() => globalThis.releaseTransferRead());
 
     const done = page.getByRole('status').filter({ hasText: '下载完成' });
@@ -179,7 +179,7 @@ test('clipboard upload keeps Finder files and accepts PNG while rejecting multip
   await uploaded.getByText('notes.txt', { exact: true }).waitFor();
   assert.deepEqual(readFileSync(join(target, 'notes.txt')), readFileSync(text));
 
-  const warning = page.getByRole('alert').getByText('请复制一个文件', { exact: true });
+  const warning = page.locator('.notification.error', { hasText: '请复制一个文件' });
   await paste(clipboardURL('reference', jpeg, text));
   await warning.waitFor();
   assert.deepEqual(readdirSync(target).sort(), ['notes.txt', name]);
@@ -212,7 +212,7 @@ test('a failed large download cleans its temporary data and leaves the next down
     await page.waitForFunction(() => document.querySelector('progress[aria-label="下载进度"]')?.value > 0);
     truncateSync(source, 1024);
     await desktop.evaluate(() => globalThis.releaseTransferRead());
-    await page.getByRole('alert').getByText('源文件已变化，请重新传输', { exact: true }).waitFor();
+    await page.locator('.notification.error', { hasText: '源文件已变化，请重新传输' }).waitFor();
     assert.deepEqual(readdirSync(downloads), []);
 
     await select(page, column, 'next.txt');
@@ -274,13 +274,13 @@ test('exclusive copy handles failure and retry when a destination rejects hard l
     assert.equal(await page.getByRole('progressbar', { name: '下载进度' }).getAttribute('value'), null);
     await until(() => desktop.evaluate(() => typeof globalThis.failSaving === 'function'));
     await desktop.evaluate(() => globalThis.failSaving());
-    const alert = page.getByRole('alert').filter({ hasText: '测试写入失败' });
+    const alert = page.locator('.notification.error', { hasText: '测试写入失败' });
     assert.ok((await alert.innerText()).includes(saved));
     assert.deepEqual(readdirSync(downloads).sort(), ['sample-1.bin', 'sample.bin']);
     const partialSize = statSync(saved).size;
     assert.ok(partialSize > 0 && partialSize < size);
-    await page.waitForTimeout(4200);
-    assert.equal(await alert.isVisible(), true);
+    const log = readFileSync(join(home, '.local/share/wangcai/logs/files.log'), 'utf8');
+    assert.ok(log.includes('测试写入失败') && log.includes(saved), 'the failure is kept in the plugin log');
 
     await page.keyboard.press('D');
     await page.getByRole('status').getByText('sample-2.bin', { exact: true }).waitFor();

@@ -63,19 +63,16 @@ export function directoryAfter(path: string, changes: DirectoryEffect[], aliases
   return { path, relocated, removed, followedLink };
 }
 
-export const noticeDuration = 4000;
-
 export type TransferDirection = 'download' | 'upload';
 export type TransferStatus = {
   direction: TransferDirection;
-  phase: 'running' | 'saving' | 'done' | 'failed';
+  phase: 'running' | 'saving' | 'done';
   name: string;
   destination: string;
   destinationMachine?: string;
   bytes: number;
   total?: number;
   path?: string;
-  problem?: string;
 };
 
 // VS Code's decoration letters: git's M/A/D/R/C/T, with 'U' for untracked and '!' for a conflict.

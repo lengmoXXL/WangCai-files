@@ -7,7 +7,7 @@ import type { TabRecord, UiContext } from '@lengmoxxl/sdk/channel';
 import { bindKeys } from '@lengmoxxl/sdk/keys';
 import { FileColumn, columnState, type ColumnBuffers, type ColumnCommand } from './column';
 import { DirectoryEditReview, bufferChanged, directoryLines, hasDirectoryChanges, originPath, planChanges, recordApplied, type DirectoryLocation, type DirectoryReviewState, type PlannedChange } from './edit';
-import { changesDirectoryLocation, childOf, containsPath, directoryAfter, displayPath, entryText, machineKey, noticeDuration, parentOf, relativeEntryPath, type DirectoryEditBinding, type DirectoryEditDirectory, type DirectoryEditPreview, type DirectoryEditRequest, type DirectoryEditResult, type DirectoryListing, type FileClick, type Font, type GitLetter, type GitStatus, type Settings, type TransferDirection } from './shared';
+import { changesDirectoryLocation, childOf, containsPath, directoryAfter, displayPath, entryText, machineKey, parentOf, relativeEntryPath, type DirectoryEditBinding, type DirectoryEditDirectory, type DirectoryEditPreview, type DirectoryEditRequest, type DirectoryEditResult, type DirectoryListing, type FileClick, type Font, type GitLetter, type GitStatus, type Settings, type TransferDirection } from './shared';
 import { TransferFooter } from './transfer-footer';
 import './style.css';
 
@@ -20,7 +20,6 @@ let font: Font;
 // A directory, which is the only kind of entry a tab here shows: a file is handed to the editor instead.
 type Directory = Omit<FileClick, 'type'> & { type: 'directory' };
 type Review = { request: DirectoryEditRequest; base: string; plan: PlannedChange[]; state: DirectoryReviewState };
-type EditMessage = { machine: string; text: string; problem?: true };
 
 // One tab: the directory its columns start from, the file a reveal asked to hold, and the call that draws it, which
 // `openTab` fills in once the mount has a root and hands back to the window as the tab's `onSelect`. A window keeps one
@@ -33,7 +32,6 @@ type Tab = {
   held?: FileClick;
   buffers: ColumnBuffers;
   review?: Review;
-  message?: EditMessage;
   refresh?: (replaced: Set<string>) => void;
   paint: () => void;
 };
@@ -130,15 +128,31 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
     const review = other.review;
     return other !== tab && review?.state.phase === 'applying' && review.state.steps.some(changesDirectoryLocation) && machineKey(review.request.machine) === machine;
   });
-  const editMessage = tab.message?.machine === machine ? tab.message : undefined;
   const [cached, setCached] = useState({ machine, listings: new Map<string, DirectoryListing>() });
   const listings = cached.machine === machine ? cached.listings : new Map<string, DirectoryListing>();
   const editedBindings = editedDirectoryBindings(tab, machine);
-  const [error, setError] = useState('');
   const [dropped, setDropped] = useState(0);
   // Columns to read again: one is read again when the machine reports a change in it, and the listing already on
   // screen stays until the new one is in, so a directory that changes often does not blink.
   const [stale, setStale] = useState(new Set<string>());
+  // Columns whose last read failed: the cached listing stays and a cue says the read failed. A failed column is read
+  // again only when a retry or a change on disk marks it stale, so a failing read does not loop.
+  const [failed, setFailed] = useState({ machine, columns: new Set<string>() });
+  const failures = failed.machine === machine ? failed.columns : new Set<string>();
+  const markFailed = (column: string, on: boolean) => setFailed((current) => {
+    const columns = current.machine === machine ? current.columns : new Set<string>();
+    if (columns.has(column) === on) return current;
+    const next = new Set(columns);
+    if (on) next.add(column);
+    else next.delete(column);
+    return { machine, columns: next };
+  });
+  const spendMark = (column: string) => setStale((current) => {
+    if (!current.has(column)) return current;
+    const next = new Set(current);
+    next.delete(column);
+    return next;
+  });
   // Marks move with anything on disk, a column or the repository, so their read counts the changes this watch reports.
   const [changes, setChanges] = useState(0);
   const [git, setGit] = useState<{ workspace: string; root: string; marks: Map<string, GitLetter> }>();
@@ -153,20 +167,7 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
   const [vimPanels, setVimPanels] = useState<HTMLDivElement | null>(null);
   const drag = useRef<{ column: string; left: number; width: number }>(undefined);
   const pane = useRef<HTMLDivElement>(null);
-  const setEditMessage = (message: EditMessage) => {
-    tab.message = message;
-    tab.paint();
-    if (message.problem) return;
-    setTimeout(() => {
-      if (tab.message !== message) return;
-      tab.message = undefined;
-      tab.paint();
-    }, noticeDuration);
-  };
-  const onBufferChange = (edited: boolean) => {
-    if (edited && tab.message?.machine === machine) tab.message = undefined;
-    tab.paint();
-  };
+  const onBufferChange = () => tab.paint();
   useLayoutEffect(() => {
     tab.refresh = (replaced) => {
       const roots = [...replaced];
@@ -181,7 +182,6 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
         });
       }
       setChanges((count) => count + 1);
-      setError('');
     };
     return () => { tab.refresh = undefined; };
   }, [tab, machine, cached]);
@@ -189,34 +189,25 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
   const beforeNavigation = useRef<Directory>(undefined);
   const base = raised && !raised.removed ? raised.path : workspace;
   const directories = chain(directory.path, base);
-  // `listings` and `directories` are left out of the dependencies on purpose: they only say which columns this pass reads,
+  // `listings`, `directories` and `failures` are left out of the dependencies on purpose: they only say which columns this pass reads,
   // and what comes back is stored in them, so depending on them would read a column again for every column read.
   useEffect(() => {
     let alive = true;
-    setError('');
-    const reading = directories.filter((column) => !listings.has(column) || stale.has(column));
+    const reading = directories.filter((column) => stale.has(column) || (!listings.has(column) && !failures.has(column)));
     for (const column of reading) {
       void context.ui.request<DirectoryListing>('list', { machine: directory.machine, path: column })
         .then((listing) => {
           if (!alive) return;
           setCached((current) => ({ machine, listings: new Map(current.machine === machine ? current.listings : undefined).set(column, listing) }));
+          markFailed(column, false);
           // A mark is spent by the read it asked for, so a pass that runs for another reason reads nothing again.
-          setStale((current) => {
-            if (!current.has(column)) return current;
-            const next = new Set(current);
-            next.delete(column);
-            return next;
-          });
+          spendMark(column);
         })
         .catch((problem: Error) => {
           if (!alive) return;
-          setError(problem.message);
-          setCached((current) => {
-            if (current.machine !== machine || !current.listings.has(column)) return current;
-            const listings = new Map(current.listings);
-            listings.delete(column);
-            return { machine, listings };
-          });
+          context.notify.error(problem.message);
+          markFailed(column, true);
+          spendMark(column);
         });
     }
     return () => { alive = false; };
@@ -324,7 +315,7 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
       panel.removeEventListener('focus', focus);
       panel.removeEventListener('wangcai:shown', focus);
     };
-  }, [activeLocation, base, directory, dropped, error, menu, review, search, buffers, vimPanels]);
+  }, [activeLocation, base, directory, dropped, menu, review, search, buffers, vimPanels]);
   // Fit the widths after the columns have laid out, transferring focus if a column has to be dropped.
   useLayoutEffect(() => {
     const element = pane.current;
@@ -381,7 +372,7 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
     try {
       const plan = planChanges(directoryBuffers(), base);
       if (!plan.length) {
-        setEditMessage({ machine, text: '没有目录变更' });
+        context.notify.info('没有目录变更');
         return;
       }
       let root = plan[0].directory.path;
@@ -400,19 +391,21 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
         from: change.from === undefined ? undefined : relativeEntryPath(root, change.from), name: relativeEntryPath(root, change.name),
       })) };
       const next: Review = { base: workspace && containsPath(workspace, root) ? workspace : base || root, request, plan, state: { phase: 'waiting' } };
-      tab.message = undefined;
       tab.review = next;
       tab.paint();
       const prepared = (result: DirectoryEditPreview) => {
         if (tab.review !== next) return;
-        next.state = 'steps' in result ? { phase: 'ready', ...result }
-          : { phase: 'failed', problem: editProblem(next, result.problem) };
+        if ('steps' in result) next.state = { phase: 'ready', ...result };
+        else {
+          context.notify.error(editProblem(next, result.problem));
+          next.state = { phase: 'failed' };
+        }
         tab.paint();
       };
       void context.ui.request<DirectoryEditPreview>('preview-directory', request)
         .then(prepared, (error: Error) => prepared({ problem: error.message }));
     } catch (error) {
-      setEditMessage({ machine, text: (error as Error).message, problem: true });
+      context.notify.error((error as Error).message);
     }
   };
   const closeReview = () => {
@@ -428,7 +421,8 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
     if (changes.some(({ directory, name, source, change }) =>
       directory.removed || childOf(directory.path, name) !== change.name ||
       (source !== undefined && (source.directory.removed || originPath(source) !== change.from)))) {
-      review.state = { phase: 'failed', steps, problem: editProblem(review, '目录已变化，请重新预览') };
+      context.notify.error(editProblem(review, '目录已变化，请重新预览'));
+      review.state = { phase: 'failed', steps };
       tab.paint();
       return;
     }
@@ -471,7 +465,8 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
       };
       if (problem && !result.applied.length) {
         if (result.created?.length || result.changedOnDisk) refresh();
-        review.state = { phase: 'failed', problem: editProblem(review, problem), steps };
+        context.notify.error(editProblem(review, problem));
+        review.state = { phase: 'failed', steps };
         return;
       }
       const applied = result.applied.map((index) => changes[index]);
@@ -549,10 +544,11 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
         }
       }
       refresh();
-      if (problem) setEditMessage({ machine: owner, text: `已应用 ${result.applied.length} 项。${editProblem(review, problem)}`, problem: true });
+      if (problem) context.notify.error(`已应用 ${result.applied.length} 项。${editProblem(review, problem)}`);
     } catch (error) {
       const problem = error instanceof Error ? error.message : String(error);
-      review.state = { phase: 'failed', problem: editProblem(review, problem), steps };
+      context.notify.error(editProblem(review, problem));
+      review.state = { phase: 'failed', steps };
     } finally {
       if (review.state.phase === 'failed') tab.paint();
       else closeReview();
@@ -662,6 +658,7 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
         const editingElsewhere = editedBindings.some(({ path, identity }) => path !== column && identity === listing?.identity);
         return <div key={`${location.id}:${column}`} className="file-column" style={width === undefined ? undefined : { width, maxWidth: 'none' }}>
           <FileColumn location={location} bottomContainer={vimPanels} buffers={buffers} listing={listing} opened={shown[index + 1]} readOnly={readOnly || editingElsewhere}
+            failed={failures.has(column)} onRetry={() => setStale((current) => new Set(current).add(column))}
             marks={git?.workspace === workspace ? git.marks : undefined} active={column === active}
             search={search?.column === column ? { needle: searchNeedle(search.query), current: target?.column === column ? target.line : undefined } : undefined}
             target={target?.column === column ? target : undefined} onFocus={activate} onBufferChange={onBufferChange} onCommand={command} onMenu={openMenu} />
@@ -675,12 +672,10 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
     </div>}
     {review ? <DirectoryEditReview path={review.request.path} base={review.base} planned={review.request.changes} state={review.state}
       onBack={closeReview} onApply={() => void applyChanges()} /> : <>
-      {error && <div className="file-edit-problem" data-problem role="alert">{error}</div>}
-      {(editMessage || canPreview) && <div className="file-edit-footer" data-editing>
-        {canPreview && <button type="button" className="file-edit-button file-edit-primary" onClick={() => reviewChanges(active)}>
+      {canPreview && <div className="file-edit-footer" data-editing>
+        <button type="button" className="file-edit-button file-edit-primary" onClick={() => reviewChanges(active)}>
           预览<kbd aria-hidden="true">=</kbd>
-        </button>}
-        {editMessage && <div className="file-edit-problem" data-problem={editMessage.problem || undefined} role="status">{editMessage.text}</div>}
+        </button>
       </div>}
     </>}
   </div>;
@@ -690,17 +685,11 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
 // directory to draw — a failure, still connecting, or no terminal to take one from.
 function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?: string; tab: Tab }) {
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [transferNotice, setTransferNotice] = useState<Error>();
+  const [failed, setFailed] = useState(false);
   const startTransfer = (direction: TransferDirection, machine: FileClick['machine'], path: string) => {
-    setTransferNotice(undefined);
-    void context.ui.request(direction, { machine, path }).catch(setTransferNotice);
+    // A refusal is told to the user where it happens, in the plugin's main.
+    void context.ui.request(direction, { machine, path });
   };
-  useEffect(() => {
-    if (!transferNotice) return;
-    const timer = setTimeout(() => setTransferNotice(undefined), noticeDuration);
-    return () => clearTimeout(timer);
-  }, [transferNotice]);
   // Following the workspace in front: a tab with no directory of its own starts at the workspace's, and every tab
   // learns that directory either way, since it is where its columns start.
   useEffect(() => {
@@ -709,7 +698,8 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
     const off = context.global.subscribe<WorkspaceActive | null>('workspace:active', (value) => {
       if (workspaceId !== undefined && value !== null && value.workspaceId !== workspaceId) return;
       const id = ++request;
-      setError(''); setLoading(value !== null);
+      setLoading(value !== null);
+      setFailed(false);
       if (!value) return;
       void context.ui.request<FileClick>('resolve', value)
         .then((resolved) => {
@@ -719,7 +709,7 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
           if (!tab.shown) show(context, tab, resolved);
           else tab.paint();
         })
-        .catch((problem: Error) => { if (alive && id === request) { setLoading(false); setError(problem.message); } });
+        .catch((problem: Error) => { if (alive && id === request) { setLoading(false); setFailed(true); context.notify.error(problem.message); } });
     });
     void context.global.publish('workspace:query', null);
     return () => { alive = false; off(); };
@@ -730,8 +720,10 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
       ? <Picker context={context} directory={directory} workspace={tab.workspace?.path ?? ''} tab={tab}
           navigate={(file, identity) => show(context, tab, file, undefined, identity)}
           startTransfer={startTransfer} />
-      : <div className="file-message" role={error ? 'alert' : undefined}>{error || (loading ? '正在读取…' : '请选择一个已连接的终端')}</div>}
-    <TransferFooter context={context} notice={transferNotice?.message ?? ''} />
+      : <div className="file-message">{loading ? '正在读取…'
+          : failed ? <button type="button" className="file-message-retry" onClick={() => void context.global.publish('workspace:query', null)}>工作区解析失败，点击刷新重试</button>
+          : '请选择一个已连接的终端'}</div>}
+    <TransferFooter context={context} />
   </section>;
 }
 
