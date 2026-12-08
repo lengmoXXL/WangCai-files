@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { chmodSync, mkdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { clickFile, codeView, columnOf, columns, cursor, editorTab, emptyDirectory, entry, filesPanels, filesTab, held, lists, machine, openFilesWorkspace, revealFile, shownPanel, waitForPath } = require('./files-ui.cjs');
+const { clickFile, codeView, columnOf, columns, cursor, editorTab, emptyDirectory, entry, filesPanels, filesTab, focusedColumn, held, lists, machine, openFilesWorkspace, revealFile, shownPanel, waitForPath } = require('./files-ui.cjs');
 
 test('a directory opens a column of its own, and a file is handed to the editor instead of being read here', { timeout: 180000 }, () => withWindow('wangcai-files', lists, async ({ home, page, errors }) => {
   mkdirSync(join(home, 'sub/empty'), { recursive: true });
@@ -74,6 +74,83 @@ test('a reveal seats the file it names, wherever the cursor was', { timeout: 180
   assert.deepEqual(await held(page), ['inside.md', join(home, 'sub')]);
   await revealFile(page, { type: 'file', machine, path: join(home, 'sub/other.md') });
   await until(async () => (await held(page))[0] === 'other.md');
+  assert.deepEqual(errors, []);
+}));
+// The window's leader, which the editor's `<leader>gf` starts from: the press a person makes, not the event it sends.
+const leader = 'Control+Space';
+
+test('a reveal pressed in the editor leaves the keys in the column it seats, wherever files was', { timeout: 180000 }, () => withWindow('wangcai-files-reveal-keys', lists, async ({ home, page, errors }) => {
+  mkdirSync(join(home, 'sub'), { recursive: true });
+  mkdirSync(join(home, 'other'), { recursive: true });
+  writeFileSync(join(home, 'alpha.md'), 'a\n');
+  writeFileSync(join(home, 'omega.md'), 'o\n');
+  writeFileSync(join(home, 'sub/inside.md'), '# Inside\n');
+  writeFileSync(join(home, 'other/beta.md'), 'b\n');
+  writeFileSync(join(home, 'other/gamma.md'), 'g\n');
+  await openFilesWorkspace(page);
+  const directory = columnOf(page, home);
+  // The shell gives the panel the keys as it shows it, which can be before this panel has painted what it was asked
+  // for, and a column that leaves the chain takes the focus with it. Each reveal below starts from somewhere else, so
+  // every way the chain can change under the keys has its turn.
+  const revealFromEditor = async (file) => {
+    const cut = file.lastIndexOf('/');
+    const name = file.slice(cut + 1);
+    const parent = cut === -1 ? home : join(home, file.slice(0, cut));
+    await clickFile(page, { type: 'file', machine, path: join(home, file) });
+    await waitForPath(page, join(home, file));
+    for (const key of [leader, 'g', 'f']) await page.keyboard.press(key);
+    await until(async () => (await held(page))[0] === name);
+    await until(async () => (await focusedColumn(page)) === parent);
+  };
+  const intoSub = async () => {
+    await entry(directory, 'sub/').click();
+    await until(async () => (await focusedColumn(page)) === join(home, 'sub'));
+  };
+  // A directory deeper than the file's, and one beside it: the column the keys are in leaves the chain. The shell's
+  // handoff races the paint, so each is pressed three times: once can land the right way by luck.
+  for (let round = 0; round < 3; round += 1) {
+    await intoSub();
+    await revealFromEditor('omega.md');
+    await intoSub();
+    await revealFromEditor('other/beta.md');
+  }
+  // The directory the file is already in.
+  await page.keyboard.press('H');
+  await until(async () => (await focusedColumn(page)) === home);
+  await revealFromEditor('alpha.md');
+  // An edit left in the column the reveal leaves, and a directory that is not above it: the tab reads where that
+  // directory is before it paints the new chain, so the keys are handed to a column that is still to go.
+  await intoSub();
+  await page.keyboard.press('i');
+  await page.keyboard.type('draft-');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '预览', exact: true }).waitFor();
+  await revealFromEditor('other/beta.md');
+  // The keys are in that column: a step moves its cursor, and no other column's.
+  await page.keyboard.press('j');
+  assert.deepEqual(await held(page), ['gamma.md', join(home, 'other')]);
+  assert.deepEqual(errors, []);
+}));
+test('a directory link leaves the keys in the column it opens, though files was deeper', { timeout: 180000 }, () => withWindow('wangcai-files-link-keys', lists, async ({ home, page, errors }) => {
+  mkdirSync(join(home, 'sub'), { recursive: true });
+  mkdirSync(join(home, 'other'), { recursive: true });
+  writeFileSync(join(home, 'alpha.md'), 'a\n');
+  writeFileSync(join(home, 'sub/inside.md'), '# Inside\n');
+  writeFileSync(join(home, 'other/beta.md'), 'b\n');
+  await openFilesWorkspace(page);
+  const directory = columnOf(page, home);
+  // A link asks for what a reveal asks for, from the terminal rather than the editor, and the shell's handoff races
+  // the paint just the same: three rounds, each starting with the keys in a column the link leaves, and the editor
+  // busy with a file it has just taken.
+  for (let round = 0; round < 3; round += 1) {
+    await entry(directory, 'sub/').click();
+    await until(async () => (await focusedColumn(page)) === join(home, 'sub'));
+    await clickFile(page, { type: 'file', machine, path: join(home, 'alpha.md') });
+    await waitForPath(page, join(home, 'alpha.md'));
+    await clickFile(page, { type: 'directory', machine, path: join(home, 'other') });
+    await until(async () => (await focusedColumn(page)) === join(home, 'other'));
+    assert.deepEqual(await held(page), ['beta.md', join(home, 'other')]);
+  }
   assert.deepEqual(errors, []);
 }));
 test('a failed column read keeps a retry cue and the cached listing', { timeout: 180000 }, () => withWindow('wangcai-files-read-failure', lists, async ({ home, page, errors }) => {

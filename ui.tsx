@@ -27,6 +27,9 @@ type Review = { request: DirectoryEditRequest; base: string; plan: PlannedChange
 type Tab = {
   key: string;
   shown?: Directory;
+  // The directory the tab showed before the one it shows now, which the picker reads to take the keys along when the
+  // chain changes under them.
+  previous?: Directory;
   workspace?: DirectoryLocation;
   resolving?: Promise<FileClick>;
   held?: FileClick;
@@ -186,7 +189,6 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
     return () => { tab.refresh = undefined; };
   }, [tab, machine, cached]);
   const restoreFocus = useRef(false);
-  const beforeNavigation = useRef<Directory>(undefined);
   const base = raised && !raised.removed ? raised.path : workspace;
   const directories = chain(directory.path, base);
   // `listings`, `directories` and `failures` are left out of the dependencies on purpose: they only say which columns this pass reads,
@@ -277,16 +279,6 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
   const activate = (column: string) => {
     setTarget((current) => current?.column === column ? current : { column });
   };
-  // A reveal is spent when its file arrives so a later read leaves the Vim cursor where the keys put it.
-  const taken = useRef<FileClick>(undefined);
-  useEffect(() => {
-    if (!held || taken.current === held) return;
-    const name = nameOf(held.path);
-    if (!listings.get(deepest)?.entries.some((item) => item.name === name)) return;
-    taken.current = held;
-    if (active !== deepest && pane.current?.contains(document.activeElement)) restoreFocus.current = true;
-    setTarget({ column: deepest, name });
-  }, [held, listings, active, deepest]);
   useLayoutEffect(() => {
     const panel = pane.current?.closest<HTMLElement>('.sidebar-panel');
     if (!panel || review) return;
@@ -303,8 +295,9 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
     };
     panel.addEventListener('focus', focus);
     panel.addEventListener('wangcai:shown', focus);
-    if (beforeNavigation.current !== undefined && beforeNavigation.current !== directory) {
-      beforeNavigation.current = undefined;
+    // A column that leaves the chain takes the keys with it, so a directory the tab has left hands them to the new one.
+    if (tab.previous !== undefined && tab.previous !== directory) {
+      tab.previous = undefined;
       restoreFocus.current = true;
     }
     if (restoreFocus.current || document.activeElement === panel) {
@@ -316,6 +309,18 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
       panel.removeEventListener('wangcai:shown', focus);
     };
   }, [activeLocation, base, directory, dropped, menu, review, search, buffers, vimPanels]);
+  // A reveal is spent when its file arrives so a later read leaves the Vim cursor where the keys put it. It seats with
+  // the paint rather than after it, and after the focus effect has moved the keys, so that the column it names is the
+  // one they end up in.
+  const taken = useRef<FileClick>(undefined);
+  useLayoutEffect(() => {
+    if (!held || taken.current === held) return;
+    const name = nameOf(held.path);
+    if (!listings.get(deepest)?.entries.some((item) => item.name === name)) return;
+    taken.current = held;
+    if (active !== deepest && pane.current?.contains(document.activeElement)) restoreFocus.current = true;
+    setTarget({ column: deepest, name });
+  }, [held, listings, active, deepest]);
   // Fit the widths after the columns have laid out, transferring focus if a column has to be dropped.
   useLayoutEffect(() => {
     const element = pane.current;
@@ -325,7 +330,7 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
   }, [directory, listings, dropped, deepestIndex, review, widened, vimPanels]);
   // What the page is asked to show, always on this tab's machine.
   const showPath = (type: FileClick['type'], path: string) => {
-    beforeNavigation.current = type === 'directory' ? directory : undefined;
+    tab.previous = type === 'directory' ? directory : undefined;
     navigate({ type, machine: directory.machine, path }, stale.has(path) ? undefined : listings.get(path)?.identity);
   };
   const pick = (column: string, item: DirectoryEntry) => {
@@ -803,24 +808,26 @@ export async function mount(_container: HTMLElement, context: UiContext) {
     }
   });
   void context.global.publish('workspace:query', null);
+  // A link or a reveal asks the workspace in front to show a directory, and the view to come forward. The tab is told
+  // it is leaving the directory it shows, since a column that leaves takes the keys with it.
+  const showInFront = (shown: Directory, held?: FileClick) => {
+    const key = activeWorkspaceId ?? '';
+    const tab = tabs.get(key);
+    if (tab) {
+      tab.previous = tab.shown;
+      show(context, tab, shown, held);
+    } else waiting.set(key, { shown, held });
+    // A view is asked for by the name the plugin has in `init.ts`, which is `files`; this tab's own id is `directory`.
+    void context.global.publish('core:show-view', { plugin: 'files' });
+  };
   // A directory link clicked elsewhere is shown here rather than in the editor.
   const off = context.global.subscribe<FileClick>('onclick', (file) => {
     if (file.type !== 'directory') return;
-    const key = activeWorkspaceId ?? '';
-    const tab = tabs.get(key);
-    if (tab) show(context, tab, file);
-    else waiting.set(key, { shown: asDirectory(file) });
-    // A view is asked for by the name the plugin has in `init.ts`, which is `files`; this tab's own id is `directory`.
-    void context.global.publish('core:show-view', { plugin: 'files' });
+    showInFront(asDirectory(file));
   });
   // A reveal names a file rather than its directory: the directory is shown and the file is what the picker holds.
   const offReveal = context.global.subscribe<FileClick>('files:reveal', (file) => {
-    const key = activeWorkspaceId ?? '';
-    const tab = tabs.get(key);
-    const parent = asDirectory({ ...file, path: parentOf(file.path) });
-    if (tab) show(context, tab, parent, file);
-    else waiting.set(key, { shown: parent, held: file });
-    void context.global.publish('core:show-view', { plugin: 'files' });
+    showInFront(asDirectory({ ...file, path: parentOf(file.path) }), file);
   });
   return () => { offActive(); off(); offReveal(); };
 }

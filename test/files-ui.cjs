@@ -65,11 +65,14 @@ const waitForPath = (scope, path) => until(async () => (await pathBox(scope).fir
 
 const cursor = (page) => shownPanel(page).locator('.file-list[data-active]:not([data-empty]) .cm-fat-cursor.cm-cursor-primary');
 
-// Vim draws its block in a layer over the rows, after CodeMirror measures the current frame.
+// Vim draws its block in a layer over the rows, after CodeMirror measures the current frame. A column that leaves
+// while the frame is waited for holds nothing, which reads as nothing held yet.
 const held = (page) => cursor(page).evaluate(async (block) => {
   const list = block.closest('nav');
   await new Promise(resolve => requestAnimationFrame(resolve));
-  const { top, height } = list.querySelector('.cm-fat-cursor.cm-cursor-primary').getBoundingClientRect();
+  const drawn = list?.querySelector('.cm-fat-cursor.cm-cursor-primary');
+  if (!drawn) return [undefined, undefined];
+  const { top, height } = drawn.getBoundingClientRect();
   const middle = top + height / 2;
   const row = [...list.querySelectorAll('.cm-line[title]')].find(element => {
     const bounds = element.getBoundingClientRect();
@@ -77,6 +80,10 @@ const held = (page) => cursor(page).evaluate(async (block) => {
   });
   return [row?.textContent, list.getAttribute('aria-label')];
 });
+
+// The directory whose column the keys are in, which is nothing when the keyboard is somewhere else.
+const focusedColumn = (page) => page.evaluate(() =>
+  document.activeElement?.closest('.file-column')?.querySelector('nav')?.getAttribute('aria-label') ?? null);
 
 // The box `/` opens over the path bar, its field, and the count it shows.
 const searchBox = (page) => page.locator('.file-search');
@@ -126,6 +133,7 @@ module.exports = {
   waitForPath,
   cursor,
   held,
+  focusedColumn,
   searchBox,
   searchField,
   searchCount,
