@@ -32,6 +32,8 @@ test('a file is copied into the local Downloads from the cursor key or the right
   assert.equal(content('note-1.md'), '# Note\n');
   assert.deepEqual(readdirSync(downloads).sort(), ['note-1.md', 'note.md']);
   assert.equal(content('note.md'), '# Note\n');
+  // Creating Downloads inserts a row above alpha.md. Wait for that listing before measuring the block cursor.
+  await entry(directory, 'Downloads/').waitFor();
   // A right-click holds the row it landed on and offers the same download.
   await entry(directory, 'alpha.md').click({ button: 'right' });
   const menu = page.getByRole('menu');

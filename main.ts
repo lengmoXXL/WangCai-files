@@ -149,47 +149,41 @@ export async function activate(context: MainContext) {
   }
   handlers.push(context.ui.handle('transfer-status', transfers.status));
 
-  // One watch set per tab: the window keeps a tab per workspace, and a tab that stops showing something must not stop
-  // another tab's watch.
-  const watchers = new Map<string, { key: string; close: () => void }>();
-  const asked = new Map<string, string>();
+  // A request owns its callbacks from registration through cleanup, including the time spent connecting.
+  type Watch = { close?: () => void };
+  const watchers = new Map<string, Watch>();
+  const stopWatching = (holder: string) => {
+    const watch = watchers.get(holder);
+    watchers.delete(holder);
+    watch?.close?.();
+  };
   handlers.push(context.ui.handle('watch', async ({ holder, machine, paths }: { holder: string; machine: FileClick['machine']; paths: string[] }) => {
-    const key = `${machineKey(machine)}|${JSON.stringify(paths)}`;
-    asked.set(holder, key);
-    const previous = watchers.get(holder);
-    if (previous?.key === key) return;
-    // What this tab watched before is given up, since it is about to watch what it shows now.
-    if (previous) {
-      previous.close();
-      watchers.delete(holder);
-    }
+    stopWatching(holder);
     if (!paths.length) return;
-    await withConnection(machine, async (connection, keep) => {
-      // A path that cannot be watched is skipped, so one bad path does not cost the others their watch.
-      const closes = (await Promise.all(paths.map((path) =>
-        connection.fs.watch(path, {}, () => context.ui.publish('changed', path)).catch(() => undefined))))
-        .filter((close): close is () => void => close !== undefined);
-      // A later request from the same tab took the set over while this one was connecting.
-      if (asked.get(holder) !== key || !closes.length || watchers.has(holder)) {
-        for (const close of closes) close();
-        return;
-      }
-      const release = keep();
-      watchers.set(holder, { key, close: () => {
-        for (const close of closes) close();
-        release();
-      } });
-    });
+    const watch: Watch = {};
+    watchers.set(holder, watch);
+    try {
+      await withConnection(machine, async (connection, keep) => {
+        if (watchers.get(holder) !== watch) return;
+        const stops = await Promise.all(paths.map(path => connection.fs.watch(path, {}, () => {
+          if (watchers.get(holder) === watch) context.ui.publish('changed', { holder, path });
+        }).catch(() => undefined)));
+        const close = () => { for (const stop of stops) stop?.(); };
+        if (watchers.get(holder) !== watch || !stops.some(Boolean)) { close(); return; }
+        const release = keep();
+        watch.close = () => { close(); release(); };
+      });
+    } finally {
+      if (!watch.close && watchers.get(holder) === watch) watchers.delete(holder);
+    }
   }));
 
   return async () => {
     directoryDisposal.abort(new Error('文件插件已关闭'));
     for (const remove of handlers) remove();
-    asked.clear();
     const settling = transfers.dispose();
     for (const controller of pending) controller.abort();
-    for (const watcher of watchers.values()) watcher.close();
-    watchers.clear();
+    for (const holder of watchers.keys()) stopWatching(holder);
     // Transfer cleanup may still need the remote connection after its handler is removed.
     await Promise.allSettled([...activeDirectoryEdits, settling]);
     for (const release of releases) release();

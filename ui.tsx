@@ -7,7 +7,8 @@ import type { TabRecord, UiContext } from '@lengmoxxl/sdk/channel';
 import { bindKeys } from '@lengmoxxl/sdk/keys';
 import { FileColumn, columnState, type ColumnBuffers, type ColumnCommand } from './column';
 import { DirectoryEditReview, bufferChanged, directoryLines, hasDirectoryChanges, originPath, planChanges, recordApplied, type DirectoryLocation, type DirectoryReviewState, type PlannedChange } from './edit';
-import { changesDirectoryLocation, childOf, containsPath, directoryAfter, displayPath, entryText, machineKey, parentOf, relativeEntryPath, type DirectoryEditBinding, type DirectoryEditDirectory, type DirectoryEditPreview, type DirectoryEditRequest, type DirectoryEditResult, type DirectoryListing, type FileClick, type Font, type GitLetter, type GitStatus, type Settings, type TransferDirection } from './shared';
+import { changesDirectoryLocation, childOf, containsPath, directoryAfter, displayPath, entryText, machineKey, parentOf, relativeEntryPath, type DirectoryEditBinding, type DirectoryEditDirectory, type DirectoryEditPreview, type DirectoryEditRequest, type DirectoryEditResult, type FileClick, type Font, type Settings, type TransferDirection } from './shared';
+import { useListings } from './listings';
 import { TransferFooter } from './transfer-footer';
 import './style.css';
 
@@ -75,90 +76,27 @@ function locationAt(machine: string, path: string, buffers: ColumnBuffers) {
 // here, per workspace, for the tab that will show it, with the file a reveal wants held.
 const waiting = new Map<string, { shown: Directory; held?: FileClick }>();
 
-const watch = (context: UiContext, machine: FileClick['machine'], holder: string, paths: string[], act: (path: string) => void) => {
-  // The plugin can be disposed before either request lands, and the machine can be gone; neither is worth a pageerror.
-  void context.ui.request('watch', { holder, machine, paths }).catch(() => undefined);
-  const off = context.ui.subscribe<string>('changed', (path) => { if (paths.includes(path)) act(path); });
-  return () => { off(); void context.ui.request('watch', { holder, machine, paths: [] }).catch(() => undefined); };
-};
-
 // The last name of a path, which is what sits under the path above it.
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const searchNeedle = (query: string) => query.trim().toLowerCase();
 const editProblem = ({ base, request: { path } }: Review, problem: string) =>
   path === base ? problem : `${entryText({ name: displayPath(base, path), isDirectory: path !== '/' })} · ${problem}`;
 
-// The directory chain from what the path and the base path have in common down to the path itself: the picker gives
-// every level a column of its own.
-function chain(path: string, base: string) {
-  const directories: string[] = [];
-  let current = path;
-  for (; ; ) {
-    directories.push(current);
-    if (current === '/' || containsPath(current, base)) return directories.reverse();
-    current = parentOf(current);
-  }
-}
-
-// Which child a folder takes its state from when several of them changed: the conflict first, the untracked last.
-const gitRanks: Record<GitLetter, number> = { '!': 0, D: 1, M: 2, T: 3, A: 4, R: 5, C: 6, U: 7 };
-
-// A changed path's own letter, plus the most severe letter among its changed descendants for each folder above it.
-function markFolders({ root, states }: GitStatus) {
-  const marks = new Map<string, GitLetter>();
-  for (const [path, letter] of Object.entries(states)) {
-    const file = childOf(root, path);
-    marks.set(file, letter);
-    for (let directory = parentOf(file); directory.length > root.length; directory = parentOf(directory)) {
-      const held = marks.get(directory);
-      if (!held || gitRanks[letter] < gitRanks[held]) marks.set(directory, letter);
-    }
-  }
-  return marks;
-}
-
-function Picker({ context, directory, workspace, tab, navigate, startTransfer }: {
+function Picker({ context, directory, workspace, tab, startTransfer }: {
   context: UiContext;
   directory: Directory;
   workspace: string;
   tab: Tab;
-  navigate: (file: FileClick, identity?: string) => void;
   startTransfer: (direction: TransferDirection, machine: FileClick['machine'], path: string) => void;
 }) {
-  const { key: holder, held, buffers, review } = tab;
+  const { held, buffers, review } = tab;
   const machine = machineKey(directory.machine);
   const readOnly = tab.resolving !== undefined || [...tabs.values()].some((other) => {
     const review = other.review;
     return other !== tab && review?.state.phase === 'applying' && review.state.steps.some(changesDirectoryLocation) && machineKey(review.request.machine) === machine;
   });
-  const [cached, setCached] = useState({ machine, listings: new Map<string, DirectoryListing>() });
-  const listings = cached.machine === machine ? cached.listings : new Map<string, DirectoryListing>();
   const editedBindings = editedDirectoryBindings(tab, machine);
   const [dropped, setDropped] = useState(0);
-  // Columns to read again: one is read again when the machine reports a change in it, and the listing already on
-  // screen stays until the new one is in, so a directory that changes often does not blink.
-  const [stale, setStale] = useState(new Set<string>());
-  // Columns whose last read failed: the cached listing stays and a cue says the read failed. A failed column is read
-  // again only when a retry or a change on disk marks it stale, so a failing read does not loop.
-  const [failed, setFailed] = useState({ machine, columns: new Set<string>() });
-  const failures = failed.machine === machine ? failed.columns : new Set<string>();
-  const markFailed = (column: string, on: boolean) => setFailed((current) => {
-    const columns = current.machine === machine ? current.columns : new Set<string>();
-    if (columns.has(column) === on) return current;
-    const next = new Set(columns);
-    if (on) next.add(column);
-    else next.delete(column);
-    return { machine, columns: next };
-  });
-  const spendMark = (column: string) => setStale((current) => {
-    if (!current.has(column)) return current;
-    const next = new Set(current);
-    next.delete(column);
-    return next;
-  });
-  // Marks move with anything on disk, a column or the repository, so their read counts the changes this watch reports.
-  const [changes, setChanges] = useState(0);
-  const [git, setGit] = useState<{ workspace: string; root: string; marks: Map<string, GitLetter> }>();
   const [target, setTarget] = useState<{ column: string; name?: string; line?: number }>();
   // The columns the mouse widened, by the width the drag leaves them.
   const [widths, setWidths] = useState(new Map<string, number>());
@@ -171,66 +109,13 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
   const drag = useRef<{ column: string; left: number; width: number }>(undefined);
   const pane = useRef<HTMLDivElement>(null);
   const onBufferChange = () => tab.paint();
-  useLayoutEffect(() => {
-    tab.refresh = (replaced) => {
-      const roots = [...replaced];
-      // A separate cached path can reach the changed directory through a symlink.
-      const cachedPaths = cached.machine === machine ? cached.listings.keys() : [];
-      setStale((current) => new Set([...current, ...cachedPaths]));
-      if (roots.length) {
-        setCached((current) => {
-          if (current.machine !== machine) return current;
-          const listings = new Map([...current.listings].filter(([path]) => !roots.some((root) => containsPath(root, path))));
-          return listings.size === current.listings.size ? current : { machine, listings };
-        });
-      }
-      setChanges((count) => count + 1);
-    };
-    return () => { tab.refresh = undefined; };
-  }, [tab, machine, cached]);
   const restoreFocus = useRef(false);
   const base = raised && !raised.removed ? raised.path : workspace;
-  const directories = chain(directory.path, base);
-  // `listings`, `directories` and `failures` are left out of the dependencies on purpose: they only say which columns this pass reads,
-  // and what comes back is stored in them, so depending on them would read a column again for every column read.
-  useEffect(() => {
-    let alive = true;
-    const reading = directories.filter((column) => stale.has(column) || (!listings.has(column) && !failures.has(column)));
-    for (const column of reading) {
-      void context.ui.request<DirectoryListing>('list', { machine: directory.machine, path: column })
-        .then((listing) => {
-          if (!alive) return;
-          setCached((current) => ({ machine, listings: new Map(current.machine === machine ? current.listings : undefined).set(column, listing) }));
-          markFailed(column, false);
-          // A mark is spent by the read it asked for, so a pass that runs for another reason reads nothing again.
-          spendMark(column);
-        })
-        .catch((problem: Error) => {
-          if (!alive) return;
-          context.notify.error(problem.message);
-          markFailed(column, true);
-          spendMark(column);
-        });
-    }
-    return () => { alive = false; };
-  }, [context, directory, machine, base, stale]);
-  // The marks belong to the repository rather than to the columns, so they are read in a request of their own.
-  useEffect(() => {
-    if (!workspace) return;
-    let alive = true;
-    void context.ui.request<GitStatus | null>('git-status', { machine: directory.machine, path: workspace })
-      .then((status) => { if (alive) setGit({ workspace, root: status?.root ?? '', marks: status ? markFolders(status) : new Map() }); })
-      .catch(() => { if (alive) setGit({ workspace, root: '', marks: new Map() }); });
-    return () => { alive = false; };
-  }, [context, directory, workspace, changes]);
-  // The watch follows the whole chain, columns and the repository once its root is known, so a change on disk reaches
-  // the column it belongs to and the marks.
-  const repository = git?.root ? childOf(git.root, '.git') : '';
-  useEffect(() => watch(context, directory.machine, holder, repository ? [...directories, repository] : directories, (path) => {
-    setChanges((count) => count + 1);
-    // The repository is here for the marks alone, and `stale` holds the columns.
-    if (path !== repository) setStale((current) => new Set(current).add(path));
-  }), [context, directory, base, holder, repository]);
+  const { directories, columns, marks, read, refresh } = useListings(context, directory, base, workspace);
+  useLayoutEffect(() => {
+    tab.refresh = refresh;
+    return () => { tab.refresh = undefined; };
+  }, [tab, refresh]);
   // The columns a chain dropped are offered their room again when the chain changes, since another chain packs
   // differently.
   useEffect(() => setDropped(0), [directory, base]);
@@ -254,7 +139,7 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
     const doc = state && bufferChanged(state) ? state.doc : undefined;
     const lines: number[] = [];
     let number = 0;
-    for (const text of doc?.iterLines() ?? listings.get(column)?.entries.map(entryText) ?? []) {
+    for (const text of doc?.iterLines() ?? columns.get(column)?.listing?.entries.map(entryText) ?? []) {
       number++;
       if (text && text.toLowerCase().includes(needle)) lines.push(number);
     }
@@ -316,22 +201,22 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
   useLayoutEffect(() => {
     if (!held || taken.current === held) return;
     const name = nameOf(held.path);
-    if (!listings.get(deepest)?.entries.some((item) => item.name === name)) return;
+    if (!columns.get(deepest)?.listing?.entries.some((item) => item.name === name)) return;
     taken.current = held;
     if (active !== deepest && pane.current?.contains(document.activeElement)) restoreFocus.current = true;
     setTarget({ column: deepest, name });
-  }, [held, listings, active, deepest]);
+  }, [held, columns, active, deepest]);
   // Fit the widths after the columns have laid out, transferring focus if a column has to be dropped.
   useLayoutEffect(() => {
     const element = pane.current;
     if (widened || !element || !element.clientWidth || element.scrollWidth <= element.clientWidth || dropped >= deepestIndex) return;
     restoreFocus.current ||= element.contains(document.activeElement);
     setDropped(dropped + 1);
-  }, [directory, listings, dropped, deepestIndex, review, widened, vimPanels]);
+  }, [directory, columns, dropped, deepestIndex, review, widened, vimPanels]);
   // What the page is asked to show, always on this tab's machine.
   const showPath = (type: FileClick['type'], path: string) => {
     tab.previous = type === 'directory' ? directory : undefined;
-    navigate({ type, machine: directory.machine, path }, stale.has(path) ? undefined : listings.get(path)?.identity);
+    show(context, tab, { type, machine: directory.machine, path });
   };
   const pick = (column: string, item: DirectoryEntry) => {
     const path = childOf(column, item.name);
@@ -659,12 +544,12 @@ function Picker({ context, directory, workspace, tab, navigate, startTransfer }:
       {vimPanels && shown.map((column, index) => {
         const width = widths.get(column);
         const location = locationAt(machine, column, buffers);
-        const listing = listings.get(column);
+        const { listing, failed } = columns.get(column) ?? {};
         const editingElsewhere = editedBindings.some(({ path, identity }) => path !== column && identity === listing?.identity);
         return <div key={`${location.id}:${column}`} className="file-column" style={width === undefined ? undefined : { width, maxWidth: 'none' }}>
           <FileColumn location={location} bottomContainer={vimPanels} buffers={buffers} listing={listing} opened={shown[index + 1]} readOnly={readOnly || editingElsewhere}
-            failed={failures.has(column)} onRetry={() => setStale((current) => new Set(current).add(column))}
-            marks={git?.workspace === workspace ? git.marks : undefined} active={column === active}
+            failed={failed} onRetry={() => read(column)}
+            marks={marks} active={column === active}
             search={search?.column === column ? { needle: searchNeedle(search.query), current: target?.column === column ? target.line : undefined } : undefined}
             target={target?.column === column ? target : undefined} onFocus={activate} onBufferChange={onBufferChange} onCommand={command} onMenu={openMenu} />
           <div className="file-resize" role="separator" aria-orientation="vertical" aria-label={`调整 ${column} 的宽度`} onPointerDown={grab(column)} onPointerMove={widen} onPointerUp={release} onPointerCancel={release} />
@@ -722,8 +607,7 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
   const directory = tab.shown;
   return <section className="file-browser" aria-label="文件选择">
     {directory
-      ? <Picker context={context} directory={directory} workspace={tab.workspace?.path ?? ''} tab={tab}
-          navigate={(file, identity) => show(context, tab, file, undefined, identity)}
+      ? <Picker key={machineKey(directory.machine)} context={context} directory={directory} workspace={tab.workspace?.path ?? ''} tab={tab}
           startTransfer={startTransfer} />
       : <div className="file-message">{loading ? '正在读取…'
           : failed ? <button type="button" className="file-message-retry" onClick={() => void context.global.publish('workspace:query', null)}>工作区解析失败，点击刷新重试</button>
@@ -738,7 +622,7 @@ const asDirectory = (file: FileClick): Directory => ({ ...file, type: 'directory
 
 // What a tab shows: a directory is its own, and a file goes to the editor, which is where it is read. A reveal's file
 // rides along as `held` for the picker to seat; any other move clears it.
-function show(context: UiContext, tab: Tab, file: FileClick, held?: FileClick, knownIdentity?: string) {
+function show(context: UiContext, tab: Tab, file: FileClick, held?: FileClick) {
   if (file.type === 'file') {
     if (tab.resolving) {
       tab.resolving = undefined;
@@ -760,7 +644,7 @@ function show(context: UiContext, tab: Tab, file: FileClick, held?: FileClick, k
     return;
   }
   const knownDirectories = editedDirectoryBindings(tab, machine).filter(({ path }) => !containsPath(path, file.path));
-  if (!knownDirectories.length || (knownIdentity !== undefined && !knownDirectories.some(({ identity }) => identity === knownIdentity))) {
+  if (!knownDirectories.length) {
     display(file.path);
     return;
   }
