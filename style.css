@@ -43,7 +43,7 @@
 .file-view .file-match-current { background: var(--wc-accent); color: var(--wc-background); }
 .file-list:not([data-active]) .cm-vimCursorLayer, .file-list[data-empty] .cm-vimCursorLayer { display: none; }
 .file-view .cm-editor.cm-focused .cm-fat-cursor { background: var(--wc-cursor); color: var(--wc-background) !important; }
-.file-view .cm-editor:not(.cm-focused) .cm-fat-cursor { outline-color: var(--wc-cursor); }
+.file-view .cm-editor:not(.cm-focused) .cm-fat-cursor { background-color: color-mix(in srgb, var(--wc-cursor) 40%, transparent); outline: none; }
 .file-view .cm-editor.cm-focused .cm-selectionLayer .cm-selectionBackground { background: var(--wc-selection); }
 .file-view .cm-line[data-git=M], .file-view .cm-line[data-git=T] { color: var(--wc-yellow); }
 .file-view .cm-line[data-git=A], .file-view .cm-line[data-git=R], .file-view .cm-line[data-git=C], .file-view .cm-line[data-git=U] { color: var(--wc-green); }
