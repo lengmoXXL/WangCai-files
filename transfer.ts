@@ -6,6 +6,7 @@ import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { MachineConnection } from '@lengmoxxl/sdk';
+import { notifyLife } from '@lengmoxxl/sdk/bridge';
 import type { MainContext } from '@lengmoxxl/sdk/channel';
 import { blockSize, localStorage, remoteStorage, sourceChanged, type TransferStorage } from './transfer-io';
 import type { FileClick, TransferDirection, TransferStatus } from './shared';
@@ -98,13 +99,17 @@ function transferMessage(message: string) {
 export function createTransfers(context: MainContext, withConnection: UseConnection) {
   let status: TransferStatus | null = null;
   let running: Promise<void> | undefined;
+  let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let stageEntry: { directory: string; host?: string; name: string } | undefined;
   const disposal = new AbortController();
   const { signal } = disposal;
 
   function show(next: TransferStatus | null) {
+    clearTimeout(hideTimer);
     status = next && { ...next };
     context.ui.publish('transfer', status);
+    // A finished transfer's result stays as long as a notification does, then the bar goes away.
+    if (next?.phase === 'done') hideTimer = setTimeout(() => show(null), notifyLife);
   }
 
   async function useStorage<T>(machine: Machine, action: (storage: TransferStorage) => Promise<T>) {
@@ -200,6 +205,8 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
     async dispose() {
       disposal.abort();
       await running?.catch(() => undefined);
+      // A transfer past its last abort checkpoint can still finish during that await and arm a fresh hide.
+      clearTimeout(hideTimer);
     },
     hiddenEntry(machine: Machine, directory: string) {
       if (stageEntry?.directory === directory && (stageEntry.host || undefined) === (machine.host || undefined)) {

@@ -58,6 +58,8 @@ test('a file is copied into the local Downloads from the cursor key or the right
   await done.getByText(numbered, { exact: true }).waitFor();
   assert.equal(content(numbered), 'long name');
   assert.equal(content(longName), 'keep this');
+  // The finished bar goes away on its own rather than staying under the columns.
+  await page.locator('.file-transfer').waitFor({ state: 'detached' });
   assert.deepEqual(await shownPanel(page).getByRole('alert').count(), 0, 'a download that worked says so rather than alarming');
   assert.deepEqual(errors, []);
 }));
