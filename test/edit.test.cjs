@@ -498,7 +498,7 @@ test('a Vim linewise cut and paste into the parent previews and applies moves', 
   assert.deepEqual(errors, []);
 }));
 
-test('linewise yank and paste copies file and directory contents after reopening Files', { timeout: 180000 }, () => withWindow('wangcai-copy-edit', lists, async ({ home, page, errors }) => {
+test('linewise yank and paste copies file and directory contents', { timeout: 180000 }, () => withWindow('wangcai-copy-edit', lists, async ({ home, page, errors }) => {
   const source = join(home, 'source');
   const destination = join(home, 'destination');
   const alternate = join(home, 'alternate');
@@ -513,10 +513,6 @@ test('linewise yank and paste copies file and directory contents after reopening
   await entry(root, 'source/').click();
   await entry(columnOf(page, source), 'note.md').waitFor();
   await keyboard.type('gg2yy');
-  await page.getByRole('button', { name: '关闭 文件', exact: true }).click();
-  await page.getByRole('tab', { name: '文件', exact: true }).waitFor({ state: 'detached' });
-  await keyboard.press('Control+Space');
-  await keyboard.press('f');
   await entry(root, 'source/').click();
   await entry(columnOf(page, source), 'note.md').waitFor();
   await keyboard.press('o');
@@ -673,7 +669,7 @@ test('the first surviving cut paste keeps the original when other registers also
   assert.deepEqual(errors, []);
 }));
 
-test('an edited buffer is included after reopening Files at a directory that was removed', { timeout: 180000 }, () => withWindow('wangcai-saved-buffer', lists, async ({ home, page, errors }) => {
+test('an edited buffer is included after the directory it shows is removed', { timeout: 180000 }, () => withWindow('wangcai-saved-buffer', lists, async ({ home, page, errors }) => {
   mkdirSync(join(home, 'sub'));
   const removed = join(home, 'gone');
   mkdirSync(removed);
@@ -693,11 +689,7 @@ test('an edited buffer is included after reopening Files at a directory that was
   await entry(root, 'gone/').click();
   await columnOf(page, removed).waitFor();
   await emptyDirectory(page).waitFor();
-  await page.getByRole('button', { name: '关闭 文件', exact: true }).click();
-  await page.getByRole('tab', { name: '文件', exact: true }).waitFor({ state: 'detached' });
   rmdirSync(removed);
-  await keyboard.press('Control+Space');
-  await keyboard.press('f');
   await page.locator('.notification.error').first().waitFor();
   await keyboard.press('=');
   const review = page.getByRole('dialog', { name: '文件变更预览' });

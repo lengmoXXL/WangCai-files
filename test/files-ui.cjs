@@ -17,12 +17,9 @@ const createWorkspace = async (page) => {
   await page.locator('.terminal-pane.active .xterm-screen').waitFor();
 };
 
-/** Opens a view in the sidebar, showing the sidebar first when it is off screen. */
+/** Opens a view in the sidebar; the permanent tab is drawn once a workspace is in front. */
 const openView = async (page, name) => {
-  const newTab = page.getByRole('button', { name: '新建侧栏标签页' });
-  if (!(await newTab.isVisible())) await page.getByRole('button', { name: '切换右侧栏' }).click();
-  await newTab.click();
-  await page.locator('#view-menu').getByRole('button', { name, exact: true }).click();
+  await page.getByRole('tablist', { name: '侧栏标签页' }).getByRole('tab', { name, exact: true }).click();
 };
 
 // The machine the window works on, which is the one a case's paths are read from.
@@ -128,6 +125,7 @@ module.exports = {
   clickFile,
   revealFile,
   createWorkspace,
+  openView,
   openFilesWorkspace,
   codeView,
   waitForPath,

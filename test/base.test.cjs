@@ -2,8 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdirSync } = require('node:fs');
 const { join } = require('node:path');
-const { openView, run, until, withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { basePath, columnOf, columns, createWorkspace, entry, held, lists, resetBase } = require('./files-ui.cjs');
+const { run, until, withWindow } = require('@lengmoxxl/wangcai-testkit');
+const { basePath, columnOf, columns, createWorkspace, entry, held, lists, openView, resetBase } = require('./files-ui.cjs');
 
 test('the path bar names the base path, `H` raises it above the workspace, and the button puts it back', { timeout: 180000 }, () => withWindow('wangcai-base', lists, async ({ home, page, errors }) => {
   const workspace = join(home, 'working');
