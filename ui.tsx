@@ -628,7 +628,7 @@ function show(context: UiContext, tab: Tab, file: FileClick, held?: FileClick) {
       tab.resolving = undefined;
       tab.paint();
     }
-    void context.global.publish('onclick', file);
+    void context.window.publish('onclick', file);
     return;
   }
   const directory = asDirectory(file);
@@ -702,15 +702,15 @@ export async function mount(_container: HTMLElement, context: UiContext) {
       show(context, tab, shown, held);
     } else waiting.set(key, { shown, held });
     // A view is asked for by the name the plugin has in `init.ts`, which is `files`; this tab's own id is `directory`.
-    void context.global.publish('core:show-view', { plugin: 'files' });
+    void context.window.publish('core:show-view', { plugin: 'files' });
   };
   // A directory link clicked elsewhere is shown here rather than in the editor.
-  const off = context.global.subscribe<FileClick>('onclick', (file) => {
+  const off = context.window.subscribe<FileClick>('onclick', (file) => {
     if (file.type !== 'directory') return;
     showInFront(asDirectory(file));
   });
   // A reveal names a file rather than its directory: the directory is shown and the file is what the picker holds.
-  const offReveal = context.global.subscribe<FileClick>('files:reveal', (file) => {
+  const offReveal = context.window.subscribe<FileClick>('files:reveal', (file) => {
     showInFront(asDirectory({ ...file, path: parentOf(file.path) }), file);
   });
   return () => { offActive(); off(); offReveal(); };
