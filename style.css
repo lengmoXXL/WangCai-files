@@ -74,12 +74,15 @@
 .file-menu { position: absolute; z-index: 3; min-width: 132px; padding: 4px; border: 1px solid var(--wc-border); border-radius: 6px; background: var(--wc-background); }
 .file-menu button { display: block; width: 100%; height: 24px; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .file-menu button:hover { background: var(--wc-selection); }
-.file-transfer { flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; border-top: 1px solid var(--wc-border); }
-.file-transfer-heading, .file-transfer-row { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.file-transfer { position: relative; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-top: 1px solid var(--wc-border); white-space: nowrap; }
 .file-transfer-name, .file-transfer-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .file-transfer-name { flex: 1; }
 .file-transfer-target { max-width: 40%; color: var(--wc-muted); }
-.file-transfer progress { flex: 1; min-width: 0; height: 6px; accent-color: var(--wc-accent); }
+/* Progress rides the bar's bottom edge rather than taking a line of its own. */
+.file-transfer progress { position: absolute; left: 0; bottom: 0; width: 100%; height: 2px; appearance: none; border: none; }
+.file-transfer progress::-webkit-progress-bar { background: transparent; }
+.file-transfer progress::-webkit-progress-value { background: var(--wc-accent); }
+.file-transfer progress:indeterminate::-webkit-progress-bar { background: color-mix(in srgb, var(--wc-accent) 40%, transparent); }
 .file-transfer-bytes { color: var(--wc-muted); font-variant-numeric: tabular-nums; }
 
 .file-edit-button { flex-shrink: 0; padding: 3px 7px; border: 0; border-radius: 4px; color: var(--wc-foreground); background: transparent; font: inherit; cursor: pointer; }

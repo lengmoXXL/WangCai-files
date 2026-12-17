@@ -144,8 +144,8 @@ export async function activate(context: MainContext) {
       }
     })));
   for (const direction of ['download', 'upload'] as const) {
-    handlers.push(context.ui.handle(direction, ({ machine, path }: { machine: FileClick['machine']; path: string }) =>
-      transfers.start(direction, machine, path)));
+    handlers.push(context.ui.handle(direction, ({ machine, path, workspaceId }: { machine: FileClick['machine']; path: string; workspaceId?: string }) =>
+      transfers.start(direction, machine, path, workspaceId)));
   }
   handlers.push(context.ui.handle('transfer-status', transfers.status));
 

@@ -578,7 +578,7 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
   const [failed, setFailed] = useState(false);
   const startTransfer = (direction: TransferDirection, machine: FileClick['machine'], path: string) => {
     // A refusal is told to the user where it happens, in the plugin's main.
-    void context.ui.request(direction, { machine, path });
+    void context.ui.request(direction, { machine, path, workspaceId });
   };
   // Following the workspace in front: a tab with no directory of its own starts at the workspace's, and every tab
   // learns that directory either way, since it is where its columns start.
@@ -612,7 +612,7 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
       : <div className="file-message">{loading ? '正在读取…'
           : failed ? <button type="button" className="file-message-retry" onClick={() => void context.global.publish('workspace:query', null)}>工作区解析失败，点击刷新重试</button>
           : '请选择一个已连接的终端'}</div>}
-    <TransferFooter context={context} />
+    <TransferFooter context={context} workspaceId={workspaceId} />
   </section>;
 }
 

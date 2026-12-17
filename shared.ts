@@ -67,6 +67,7 @@ export type TransferDirection = 'download' | 'upload';
 export type TransferStatus = {
   direction: TransferDirection;
   phase: 'running' | 'saving' | 'done';
+  workspaceId?: string;
   name: string;
   destination: string;
   destinationMachine?: string;

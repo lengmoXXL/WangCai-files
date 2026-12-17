@@ -12,7 +12,7 @@ function bytes(value: number) {
   return `${value.toFixed(index && value < 10 ? 1 : 0)} ${units[index]}`;
 }
 
-export function TransferFooter({ context }: { context: UiContext }) {
+export function TransferFooter({ context, workspaceId }: { context: UiContext; workspaceId?: string }) {
   const [transfer, setTransfer] = useState<TransferStatus | null>(null);
   useEffect(() => {
     let current = true;
@@ -27,7 +27,8 @@ export function TransferFooter({ context }: { context: UiContext }) {
     return () => { current = false; off(); };
   }, [context]);
 
-  if (!transfer) return null;
+  // The bar belongs to the workspace that started the transfer; another workspace's page draws nothing.
+  if (!transfer || transfer.workspaceId !== workspaceId) return null;
   const { direction, phase, name, bytes: transferred, total, path, destination, destinationMachine } = transfer;
   const upload = direction === 'upload';
   const label = upload ? '上传' : '下载';
@@ -42,15 +43,11 @@ export function TransferFooter({ context }: { context: UiContext }) {
   const parts = destination.split('/').filter(Boolean);
   const shortPath = `${parts.length > 2 ? '…/' : '/'}${parts.slice(-2).join('/')}`;
   const target = upload ? prefix + shortPath : 'Downloads';
-  return <div className="file-transfer">
-    <div className="file-transfer-heading" role={finished ? 'status' : undefined}>
-      <span>{phaseLabel}</span>
-      <span className="file-transfer-name" title={path ?? name}>{name}</span>
-      <span className="file-transfer-target" title={location}>→ {target}</span>
-    </div>
-    {!finished && <div className="file-transfer-row">
-      <progress aria-label={`${label}进度`} max={Math.max(total ?? 1, 1)} value={progressValue} />
-      {showBytes && <span className="file-transfer-bytes">{bytes(transferred)} / {bytes(total)}</span>}
-    </div>}
+  return <div className="file-transfer" role={finished ? 'status' : undefined}>
+    <span>{phaseLabel}</span>
+    <span className="file-transfer-name" title={path ?? name}>{name}</span>
+    <span className="file-transfer-target" title={location}>→ {target}</span>
+    {showBytes && <span className="file-transfer-bytes">{bytes(transferred)} / {bytes(total)}</span>}
+    {!finished && <progress aria-label={`${label}进度`} max={Math.max(total ?? 1, 1)} value={progressValue} />}
   </div>;
 }

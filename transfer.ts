@@ -126,7 +126,7 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
     }
   }
 
-  async function transfer(direction: TransferDirection, machine: Machine, path: string) {
+  async function transfer(direction: TransferDirection, machine: Machine, path: string, workspaceId?: string) {
     const download = direction === 'download';
     const id = randomUUID();
     const destination = download ? join(homedir(), 'Downloads') : posix.resolve(path);
@@ -134,7 +134,7 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
     const stage = posix.join(destination, stageName);
     const part = posix.join(stage, 'data');
     const progress: TransferStatus = {
-      direction, phase: 'running', name: download ? posix.basename(path) : '剪贴板', destination,
+      direction, phase: 'running', workspaceId, name: download ? posix.basename(path) : '剪贴板', destination,
       destinationMachine: !download && machine.host ? machine.name : undefined, bytes: 0,
     };
     show(progress);
@@ -192,10 +192,10 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
   }
 
   return {
-    start(direction: TransferDirection, machine: Machine, path: string) {
+    start(direction: TransferDirection, machine: Machine, path: string, workspaceId?: string) {
       if (running) { context.notify.warn('正在传输一个文件'); return; }
       if (!posix.isAbsolute(path)) { context.notify.warn('传输路径必须是绝对路径'); return; }
-      running = Promise.resolve().then(() => transfer(direction, machine, path)).finally(() => {
+      running = Promise.resolve().then(() => transfer(direction, machine, path, workspaceId)).finally(() => {
         running = undefined;
         stageEntry = undefined;
       });

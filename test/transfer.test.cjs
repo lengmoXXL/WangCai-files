@@ -6,7 +6,7 @@ const { closeSync, createReadStream, existsSync, ftruncateSync, mkdirSync, openS
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { until, withHome } = require('@lengmoxxl/wangcai-testkit');
-const { columnOf, entry, lists, openFilesWorkspace, searchField } = require('./files-ui.cjs');
+const { columnOf, createWorkspace, entry, lists, openFilesWorkspace, searchField, shownPanel } = require('./files-ui.cjs');
 
 const size = 64 * 1024 * 1024 + 19;
 function writeFixture(path) {
@@ -73,6 +73,40 @@ test('a large download reports progress and saves without replacing an existing 
     assert.equal(await digest(saved), await digest(source));
     assert.equal(readFileSync(original, 'utf8'), 'keep');
     assert.deepEqual(readdirSync(downloads).sort(), ['sample-1.bin', 'sample.bin']);
+  }));
+
+test('the transfer bar belongs to the workspace that started it and takes one line', { timeout: 180000 },
+  () => withHome('wangcai-transfer-workspace', lists, async ({ home, open }) => {
+    const source = join(home, 'sample.bin');
+    writeFixture(source);
+    const { desktop, page } = await open();
+    await holdAfterFirstBlock(desktop, source);
+    await openFilesWorkspace(page);
+    await select(page, columnOf(page, home), 'sample.bin');
+    await page.keyboard.press('D');
+    await page.waitForFunction(() => document.querySelector('progress[aria-label="下载进度"]')?.value > 0);
+    const bar = shownPanel(page).locator('.file-transfer');
+    // One line of text, with the progress riding the bottom edge rather than taking a row of its own.
+    const shape = await bar.evaluate((element) => {
+      const line = element.querySelector('span').getBoundingClientRect();
+      const progress = element.querySelector('progress').getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      return { height: box.height, line: line.height, atBottom: Math.abs(progress.bottom - box.bottom) < 1 };
+    });
+    assert.ok(shape.height < shape.line * 2, `the bar takes one line, not ${shape.height}px`);
+    assert.ok(shape.atBottom, 'the progress rides the bottom edge');
+    // Another workspace draws nothing of it.
+    await createWorkspace(page);
+    await page.evaluate(() => window.wangcai.call('publish', 'core:show-view', { plugin: 'files' }, 'window'));
+    await shownPanel(page).locator('.file-column').first().waitFor();
+    assert.equal(await shownPanel(page).locator('.file-transfer').count(), 0);
+    // Back in the workspace that started it, the transfer is still going.
+    await page.getByRole('tablist', { name: '工作区', exact: true }).getByRole('tab').first().click();
+    await bar.waitFor();
+    await desktop.evaluate(() => globalThis.releaseTransferRead());
+    const done = shownPanel(page).getByRole('status').filter({ hasText: '下载完成' });
+    await done.getByText('sample.bin', { exact: true }).waitFor();
+    await bar.waitFor({ state: 'detached' });
   }));
 
 test('clipboard uploads text and a large file into the focused column', { timeout: 180000 },
