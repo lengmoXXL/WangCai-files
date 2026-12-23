@@ -172,6 +172,7 @@ export function FileColumn(props: ColumnProps) {
       : EditorState.create({ doc, extensions: [config.of(extensions), bindings.of(handlers), directoryEditing,
         directoryLines.init(() => listedLines(doc, location, initial.listing)), EditorState.allowMultipleSelections.of(true), drawSelection(), rowMarks] });
     const view = new EditorView({ state, parent: host.current! });
+    view.scrollDOM.setAttribute('data-wc-scrollbar-hidden', '');
     const cm = getCM(view);
     if (cm) clipboard.connect(cm, view);
     cm?.on('vim-mode-change', () => {

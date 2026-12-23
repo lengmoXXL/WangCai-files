@@ -17,7 +17,7 @@
 .file-list { position: relative; flex: 1; min-width: 0; overflow: hidden; }
 .file-view, .file-view .cm-editor { height: 100%; min-width: 0; }
 .file-view .cm-editor.cm-focused { outline: none; }
-.file-view .cm-editor .cm-scroller { font-family: inherit; overflow: auto; scrollbar-width: none; }
+.file-view .cm-editor .cm-scroller { font-family: inherit; overflow: auto; }
 .file-view .cm-editor .cm-cursor { border-left-color: var(--wc-cursor); }
 .file-view .cm-content .cm-line {
   --file-row-inset: 8px;
