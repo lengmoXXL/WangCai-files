@@ -2,8 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { chmodSync, mkdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
-const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { clickFile, codeView, columnOf, columns, cursor, editorTab, emptyDirectory, entry, filesPanels, filesTab, focusedColumn, held, lists, machine, openFilesWorkspace, revealFile, shownPanel, waitForPath } = require('./files-ui.cjs');
+const { until } = require('@lengmoxxl/wangcai-testkit');
+const { clickFile, codeView, columnOf, columns, cursor, editorTab, emptyDirectory, entry, filesPanels, filesTab, focusedColumn, held, lists, machine, openFilesWorkspace, refreshFiles, revealFile, shownPanel, waitForPath, withWindow } = require('./files-ui.cjs');
 
 test('a directory opens a column of its own, and a file is handed to the editor instead of being read here', { timeout: 180000 }, () => withWindow('wangcai-files', lists, async ({ home, page, errors }) => {
   mkdirSync(join(home, 'sub/empty'), { recursive: true });
@@ -153,7 +153,7 @@ test('a directory link leaves the keys in the column it opens, though files was 
   }
   assert.deepEqual(errors, []);
 }));
-test('a failed column read keeps a retry cue and the cached listing', { timeout: 180000 }, () => withWindow('wangcai-files-read-failure', lists, async ({ home, page, errors }) => {
+test('failed reads use a notification and the header refresh keeps the cached listing', { timeout: 180000 }, () => withWindow('wangcai-files-read-failure', lists, async ({ home, page, errors }) => {
   mkdirSync(join(home, 'locked'));
   writeFileSync(join(home, 'locked/inside.md'), '# Inside\n');
   chmodSync(join(home, 'locked'), 0o000);
@@ -162,31 +162,28 @@ test('a failed column read keeps a retry cue and the cached listing', { timeout:
     const directory = columnOf(page, home);
     await entry(directory, 'locked/').click();
     const locked = columnOf(page, join(home, 'locked'));
-    const retry = locked.getByRole('button', { name: '读取失败，点击刷新重试' });
-    // The failed column says so instead of going blank, and the cue outlives the corner card.
-    await retry.waitFor();
-    const card = page.locator('.notification.error');
-    await card.first().waitFor();
-    await card.first().waitFor({ state: 'detached', timeout: 8000 });
-    await retry.waitFor();
-    assert.equal(await card.count(), 0, 'the failed read is not attempted again in a loop');
+    const refresh = refreshFiles(page);
+    const card = page.locator('.notification.error', { hasText: '读取目录失败' });
+    await card.waitFor();
+    assert.match(await card.innerText(), /locked/);
+    assert.doesNotMatch(await card.innerText(), /wangcai:invoke/);
+    assert.equal(await locked.getByRole('button').count(), 0);
+    await card.waitFor({ state: 'detached', timeout: 8000 });
+    await refresh.waitFor();
     assert.equal(await locked.getByText('空目录', { exact: true }).count(), 0);
-    // The cue is the retry: once the directory can be read again, a click fills the column.
     chmodSync(join(home, 'locked'), 0o755);
-    await retry.dispatchEvent('click');
+    await refresh.click();
     await entry(locked, 'inside.md').waitFor();
-    await retry.waitFor({ state: 'detached' });
-    // A refresh that fails keeps the listing already on screen, with the cue beside it.
+    assert.equal(await focusedColumn(page), join(home, 'locked'));
+    // A failed background refresh leaves the last successful listing in place.
     chmodSync(join(home, 'locked'), 0o300);
-    await until(() => retry.isVisible(), { act: () => writeFileSync(join(home, 'locked/trigger.txt'), 'trigger\n') });
+    await until(() => card.isVisible(), { act: () => writeFileSync(join(home, 'locked/trigger.txt'), 'trigger\n') });
     // The chmod alone can be the change the watch reports, so the file the retry looks for is written here either way.
     writeFileSync(join(home, 'locked/trigger.txt'), 'trigger\n');
     await entry(locked, 'inside.md').waitFor();
     chmodSync(join(home, 'locked'), 0o755);
-    // The corner card can sit over the cue for its few seconds; the click goes to the cue either way.
-    await retry.dispatchEvent('click');
+    await refresh.click();
     await entry(locked, 'trigger.txt').waitFor();
-    await retry.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
   } finally {
     chmodSync(join(home, 'locked'), 0o755);

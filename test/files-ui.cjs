@@ -1,19 +1,33 @@
-const { until } = require('@lengmoxxl/wangcai-testkit');
+const { writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const testkit = require('@lengmoxxl/wangcai-testkit');
+const { until } = testkit;
 
-// What a case does to the window's own chrome.
-//
-// The menu that makes a workspace is the space under the rows: the rows have to end above the list's bottom edge, so the
-// click lands on the list rather than on a row.
-const openWorkspaceMenu = async (page) => {
+const withHome = (prefix, plugins, body) => testkit.withHome(prefix, plugins, app => {
+  // Core is preinstalled. Skip the temporary upgrade window that firstWindow() can pick up.
+  const { version } = require(join(testkit.wangcaiApp(), 'desktop/package.json'));
+  writeFileSync(join(app.home, '.local/share/wangcai/app-version'), version);
+  return body(app);
+});
+
+const withWindow = (prefix, plugins, body) => withHome(prefix, plugins, async ({ home, open }) => {
+  const { page } = await open();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  return body({ home, page, errors });
+});
+
+const createWorkspace = async (page) => {
   const list = page.locator('.workspaces');
+  const rows = list.getByRole('tab');
+  const next = rows.nth(await rows.count());
+  // Right-click below the rows to get the creation menu.
   const box = await list.boundingBox();
   await page.mouse.click(box.x + box.width / 2, box.y + box.height - 4, { button: 'right' });
-};
-
-/** Opens a local workspace and waits for its terminal surface to mount. */
-const createWorkspace = async (page) => {
-  await openWorkspaceMenu(page);
   await page.locator('#workspace-row-menu').getByRole('menuitem', { name: '新建 本机', exact: true }).click();
+  // The previous terminal can still be visible while the new workspace opens.
+  await next.and(page.locator('[aria-selected=true]')).waitFor();
   await page.locator('.terminal-pane.active .xterm-screen').waitFor();
 };
 
@@ -87,10 +101,10 @@ const searchBox = (page) => page.locator('.file-search');
 const searchField = (page) => searchBox(page).getByRole('textbox', { name: '搜索', exact: true });
 const searchCount = (page) => searchBox(page).locator('.file-search-count').innerText();
 
-// The path bar over the columns: the base path it names, and the button that puts it back on the workspace.
-const baseBar = (page) => page.locator('.file-header');
+const baseBar = (page) => shownPanel(page).locator('.file-header');
 const basePath = (page) => page.locator('.file-base');
 const resetBase = (page) => baseBar(page).getByRole('button', { name: '回到工作区', exact: true });
+const refreshFiles = (page) => baseBar(page).getByRole('button', { name: '刷新', exact: true });
 
 // The row of columns, which is the pane a widened column scrolls in.
 const columnRow = (page) => page.locator('.file-column-row');
@@ -112,6 +126,8 @@ const mark = async (column, name) => {
 };
 
 module.exports = {
+  withHome,
+  withWindow,
   machine,
   lists,
   columns,
@@ -138,6 +154,7 @@ module.exports = {
   baseBar,
   basePath,
   resetBase,
+  refreshFiles,
   columnRow,
   names,
   resizeHandle,

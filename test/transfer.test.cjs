@@ -5,8 +5,8 @@ const { createHash, randomUUID } = require('node:crypto');
 const { closeSync, createReadStream, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, truncateSync, writeFileSync, writeSync } = require('node:fs');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { until, withHome } = require('@lengmoxxl/wangcai-testkit');
-const { columnOf, createWorkspace, entry, lists, openFilesWorkspace, searchField, shownPanel } = require('./files-ui.cjs');
+const { until } = require('@lengmoxxl/wangcai-testkit');
+const { columnOf, entry, lists, openFilesWorkspace, searchField, shownPanel, withHome } = require('./files-ui.cjs');
 
 const size = 64 * 1024 * 1024 + 19;
 function writeFixture(path) {
@@ -95,9 +95,7 @@ test('the transfer bar belongs to the workspace that started it and takes one li
     });
     assert.ok(shape.height < shape.line * 2, `the bar takes one line, not ${shape.height}px`);
     assert.ok(shape.atBottom, 'the progress rides the bottom edge');
-    // Another workspace draws nothing of it.
-    await createWorkspace(page);
-    await page.evaluate(() => window.wangcai.call('publish', 'core:show-view', { plugin: 'files' }, 'window'));
+    await openFilesWorkspace(page);
     await shownPanel(page).locator('.file-column').first().waitFor();
     assert.equal(await shownPanel(page).locator('.file-transfer').count(), 0);
     // Back in the workspace that started it, the transfer is still going.

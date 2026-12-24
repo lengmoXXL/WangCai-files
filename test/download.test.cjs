@@ -2,8 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdirSync, readFileSync, readdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
-const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { columnOf, cursor, entry, held, lists, openFilesWorkspace, shownPanel } = require('./files-ui.cjs');
+const { until } = require('@lengmoxxl/wangcai-testkit');
+const { columnOf, cursor, entry, held, lists, openFilesWorkspace, refreshFiles, shownPanel, withWindow } = require('./files-ui.cjs');
 
 test('a file is copied into the local Downloads from the cursor key or the right-click menu', { timeout: 180000 }, () => withWindow('wangcai-download', lists, async ({ home, page, errors }) => {
   mkdirSync(join(home, 'sub'));
@@ -37,6 +37,10 @@ test('a file is copied into the local Downloads from the cursor key or the right
   // A right-click holds the row it landed on and offers the same download.
   await entry(directory, 'alpha.md').click({ button: 'right' });
   const menu = page.getByRole('menu');
+  await menu.waitFor();
+  await refreshFiles(page).click();
+  await menu.waitFor({ state: 'detached' });
+  await entry(directory, 'alpha.md').click({ button: 'right' });
   await menu.waitFor();
   assert.deepEqual(await held(page), ['alpha.md', home]);
   await page.screenshot({ path: 'test/output/screenshots/file-menu.png' });

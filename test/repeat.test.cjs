@@ -2,8 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { existsSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
-const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { columnOf, columns, cursor, entry, held, lists, names, openFilesWorkspace } = require('./files-ui.cjs');
+const { until } = require('@lengmoxxl/wangcai-testkit');
+const { columnOf, columns, cursor, entry, held, lists, names, openFilesWorkspace, withWindow } = require('./files-ui.cjs');
 
 test('a held `j`, `k` or arrow walks on with every repeat, and the other keys stay single', { timeout: 180000 }, () => withWindow('wangcai-repeat', lists, async ({ home, page, errors }) => {
   writeFileSync(join(home, 'alpha.md'), 'a\n');

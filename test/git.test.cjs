@@ -3,8 +3,25 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { mkdirSync, rmSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
-const { withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { columnOf, entry, lists, mark, openFilesWorkspace } = require('./files-ui.cjs');
+const { columnOf, entry, lists, mark, openFilesWorkspace, withWindow } = require('./files-ui.cjs');
+
+test('git status propagates network failures but treats missing git as no marks', async () => {
+  const { activate } = require('../main.cjs');
+  let status;
+  let failure = 'exec timed out; it was not retried.';
+  const dispose = await activate({
+    ui: { handle(name, action) { if (name === 'git-status') status = action; return () => {}; } },
+    connect: async () => ({
+      subprocess: { exec: async () => { throw new Error(failure); } },
+      disconnect() {},
+    }),
+  });
+  const target = { machine: { id: 'local' }, path: '/work' };
+  await assert.rejects(status(target), /exec timed out/);
+  failure = 'spawn git ENOENT';
+  assert.equal(await status(target), null);
+  await dispose();
+});
 
 test('the columns mark git changes the way VS Code does', { timeout: 180000 }, () => withWindow('wangcai-git', lists, async ({ home, page, errors }) => {
   const git = (...args) => execFileSync('git', args, { cwd: home, encoding: 'utf8' });

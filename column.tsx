@@ -80,8 +80,6 @@ type ColumnProps = Rows & {
   location: DirectoryLocation;
   bottomContainer: HTMLElement;
   listing?: DirectoryListing;
-  failed?: boolean;
-  onRetry?: () => void;
   active: boolean;
   readOnly: boolean;
   target?: { name?: string; line?: number };
@@ -93,7 +91,7 @@ type ColumnProps = Rows & {
 };
 
 export function FileColumn(props: ColumnProps) {
-  const { location, bottomContainer, buffers, listing, marks, opened, active, readOnly, target, search, failed, onRetry } = props;
+  const { location, bottomContainer, buffers, listing, marks, opened, active, readOnly, target, search } = props;
   const { path } = location;
   const list = useRef<HTMLElement>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -257,7 +255,6 @@ export function FileColumn(props: ColumnProps) {
   const empty = !listing?.entries.length && !hasContent && !inserting;
   return <nav className="file-list" aria-label={path} data-active={active ? '' : undefined} data-empty={empty ? '' : undefined} ref={list}>
     <div className="file-view" ref={host} />
-    {empty && !failed && listing?.entries.length === 0 && <div className="file-message file-empty">空目录</div>}
-    {failed && <button type="button" className="file-failed" onClick={onRetry}>读取失败，点击刷新重试</button>}
+    {empty && listing?.entries.length === 0 && <div className="file-message file-empty">空目录</div>}
   </nav>;
 }

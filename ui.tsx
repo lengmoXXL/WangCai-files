@@ -4,11 +4,11 @@ import { createRoot } from 'react-dom/client';
 import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DirectoryEntry, WorkspaceActive } from '@lengmoxxl/sdk';
 import type { TabRecord, UiContext } from '@lengmoxxl/sdk/channel';
-import { bindKeys } from '@lengmoxxl/sdk/keys';
+import { bindKeys, pressIn } from '@lengmoxxl/sdk/keys';
 import { FileColumn, columnState, type ColumnBuffers, type ColumnCommand } from './column';
 import { DirectoryEditReview, bufferChanged, directoryLines, hasDirectoryChanges, originPath, planChanges, recordApplied, type DirectoryLocation, type DirectoryReviewState, type PlannedChange } from './edit';
 import { changesDirectoryLocation, childOf, containsPath, directoryAfter, displayPath, entryText, machineKey, parentOf, relativeEntryPath, type DirectoryEditBinding, type DirectoryEditDirectory, type DirectoryEditPreview, type DirectoryEditRequest, type DirectoryEditResult, type FileClick, type Font, type Settings, type TransferDirection } from './shared';
-import { useListings } from './listings';
+import { requestDirectory, useListings } from './listings';
 import { TransferFooter } from './transfer-footer';
 import './style.css';
 
@@ -82,12 +82,28 @@ const searchNeedle = (query: string) => query.trim().toLowerCase();
 const editProblem = ({ base, request: { path } }: Review, problem: string) =>
   path === base ? problem : `${entryText({ name: displayPath(base, path), isDirectory: path !== '/' })} · ${problem}`;
 
-function Picker({ context, directory, workspace, tab, startTransfer }: {
+function RefreshButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
+  return <button type="button" className="file-button" aria-label="刷新" title="刷新" disabled={disabled}
+    onMouseDown={event => event.preventDefault()} onClick={event => {
+      if (document.activeElement === event.currentTarget) {
+        const panel = event.currentTarget.closest<HTMLElement>('.sidebar-panel');
+        (panel?.querySelector<HTMLInputElement>('.file-search input') ?? panel)?.focus();
+      }
+      onClick();
+    }}>
+    <svg className="file-glyph" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M13.3 6.7A5.3 5.3 0 1 0 12 12 M13.3 2.7v4h-4" />
+    </svg>
+  </button>;
+}
+
+function Picker({ context, directory, workspace, tab, startTransfer, retryWorkspace }: {
   context: UiContext;
   directory: Directory;
   workspace: string;
   tab: Tab;
   startTransfer: (direction: TransferDirection, machine: FileClick['machine'], path: string) => void;
+  retryWorkspace?: () => void;
 }) {
   const { held, buffers, review } = tab;
   const machine = machineKey(directory.machine);
@@ -111,7 +127,7 @@ function Picker({ context, directory, workspace, tab, startTransfer }: {
   const onBufferChange = () => tab.paint();
   const restoreFocus = useRef(false);
   const base = raised && !raised.removed ? raised.path : workspace;
-  const { directories, columns, marks, read, refresh } = useListings(context, directory, base, workspace);
+  const { directories, columns, marks, loading, refresh } = useListings(context, directory, base, workspace);
   useLayoutEffect(() => {
     tab.refresh = refresh;
     return () => { tab.refresh = undefined; };
@@ -139,7 +155,7 @@ function Picker({ context, directory, workspace, tab, startTransfer }: {
     const doc = state && bufferChanged(state) ? state.doc : undefined;
     const lines: number[] = [];
     let number = 0;
-    for (const text of doc?.iterLines() ?? columns.get(column)?.listing?.entries.map(entryText) ?? []) {
+    for (const text of doc?.iterLines() ?? columns.get(column)?.entries.map(entryText) ?? []) {
       number++;
       if (text && text.toLowerCase().includes(needle)) lines.push(number);
     }
@@ -201,7 +217,7 @@ function Picker({ context, directory, workspace, tab, startTransfer }: {
   useLayoutEffect(() => {
     if (!held || taken.current === held) return;
     const name = nameOf(held.path);
-    if (!columns.get(deepest)?.listing?.entries.some((item) => item.name === name)) return;
+    if (!columns.get(deepest)?.entries.some((item) => item.name === name)) return;
     taken.current = held;
     if (active !== deepest && pane.current?.contains(document.activeElement)) restoreFocus.current = true;
     setTarget({ column: deepest, name });
@@ -486,7 +502,7 @@ function Picker({ context, directory, workspace, tab, startTransfer }: {
       { keys: '<Enter>', insert: true, run: closeSearch },
       { keys: '<Down>', insert: true, run: () => searchStep(1) },
       { keys: '<Up>', insert: true, run: () => searchStep(-1) },
-    ]);
+    ], { ignore: event => event.key === 'Enter' && pressIn(event, '.file-header button') });
   });
   const grab = (column: string) => (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -527,6 +543,11 @@ function Picker({ context, directory, workspace, tab, startTransfer }: {
       <button className="file-button" aria-label="回到工作区" title={`回到工作区 ${workspace}`} disabled={!!review || base === workspace} onClick={resetBase}>
         <svg className="file-glyph" aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M3 9.5 10 3l7 6.5V17H3z" /><path d="M8 17v-4h4v4" /></svg>
       </button>
+      <RefreshButton disabled={!!review || readOnly || loading} onClick={() => {
+        setMenu(undefined);
+        retryWorkspace?.();
+        refresh();
+      }} />
       <div className="file-base" title={review?.base ?? base}>{review?.base ?? base}</div>
       {search !== undefined && <div className="file-search">
         <input aria-label="搜索" placeholder="搜索本栏" spellCheck={false} autoFocus value={search.query} onChange={(event) => type(event.target.value)} />
@@ -544,11 +565,10 @@ function Picker({ context, directory, workspace, tab, startTransfer }: {
       {vimPanels && shown.map((column, index) => {
         const width = widths.get(column);
         const location = locationAt(machine, column, buffers);
-        const { listing, failed } = columns.get(column) ?? {};
+        const listing = columns.get(column);
         const editingElsewhere = editedBindings.some(({ path, identity }) => path !== column && identity === listing?.identity);
         return <div key={`${location.id}:${column}`} className="file-column" style={width === undefined ? undefined : { width, maxWidth: 'none' }}>
           <FileColumn location={location} bottomContainer={vimPanels} buffers={buffers} listing={listing} opened={shown[index + 1]} readOnly={readOnly || editingElsewhere}
-            failed={failed} onRetry={() => read(column)}
             marks={marks} active={column === active}
             search={search?.column === column ? { needle: searchNeedle(search.query), current: target?.column === column ? target.line : undefined } : undefined}
             target={target?.column === column ? target : undefined} onFocus={activate} onBufferChange={onBufferChange} onCommand={command} onMenu={openMenu} />
@@ -571,11 +591,9 @@ function Picker({ context, directory, workspace, tab, startTransfer }: {
   </div>;
 }
 
-// The page a tab draws: the path bar and the columns under it, or the one line about why there is no
-// directory to draw — a failure, still connecting, or no terminal to take one from.
 function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?: string; tab: Tab }) {
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [resolution, setResolution] = useState<'idle' | 'loading' | 'failed'>('idle');
+  const queryWorkspace = () => void context.global.publish('workspace:query', null);
   const startTransfer = (direction: TransferDirection, machine: FileClick['machine'], path: string) => {
     // A refusal is told to the user where it happens, in the plugin's main.
     void context.ui.request(direction, { machine, path, workspaceId });
@@ -588,30 +606,30 @@ function Page({ context, workspaceId, tab }: { context: UiContext; workspaceId?:
     const off = context.global.subscribe<WorkspaceActive | null>('workspace:active', (value) => {
       if (workspaceId !== undefined && value !== null && value.workspaceId !== workspaceId) return;
       const id = ++request;
-      setLoading(value !== null);
-      setFailed(false);
-      if (!value) return;
-      void context.ui.request<FileClick>('resolve', value)
-        .then((resolved) => {
-          if (!alive || id !== request) return;
-          tab.workspace = locationAt(machineKey(resolved.machine), resolved.path, tab.buffers);
-          setLoading(false);
-          if (!tab.shown) show(context, tab, resolved);
-          else tab.paint();
-        })
-        .catch((problem: Error) => { if (alive && id === request) { setLoading(false); setFailed(true); context.notify.error(problem.message); } });
+      if (!value) { setResolution('idle'); return; }
+      setResolution('loading');
+      const current = () => alive && id === request;
+      void requestDirectory<FileClick>(context, 'resolve', value, current).then(resolved => {
+        if (!current()) return;
+        if (!resolved) { setResolution('failed'); return; }
+        setResolution('idle');
+        tab.workspace = locationAt(machineKey(resolved.machine), resolved.path, tab.buffers);
+        if (!tab.shown) show(context, tab, resolved);
+        else tab.paint();
+      });
     });
-    void context.global.publish('workspace:query', null);
+    queryWorkspace();
     return () => { alive = false; off(); };
   }, [context, workspaceId]);
   const directory = tab.shown;
   return <section className="file-browser" aria-label="文件选择">
     {directory
       ? <Picker key={machineKey(directory.machine)} context={context} directory={directory} workspace={tab.workspace?.path ?? ''} tab={tab}
-          startTransfer={startTransfer} />
-      : <div className="file-message">{loading ? '正在读取…'
-          : failed ? <button type="button" className="file-message-retry" onClick={() => void context.global.publish('workspace:query', null)}>工作区解析失败，点击刷新重试</button>
-          : '请选择一个已连接的终端'}</div>}
+          startTransfer={startTransfer} retryWorkspace={resolution === 'failed' ? queryWorkspace : undefined} />
+      : <>
+          {resolution !== 'idle' && <div className="file-header"><RefreshButton disabled={resolution === 'loading'} onClick={queryWorkspace} /></div>}
+          <div className="file-message">{resolution === 'loading' ? '正在读取…' : resolution === 'failed' ? '未打开目录' : '请选择一个已连接的终端'}</div>
+        </>}
     <TransferFooter context={context} workspaceId={workspaceId} />
   </section>;
 }

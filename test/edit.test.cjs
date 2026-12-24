@@ -3,8 +3,7 @@ const assert = require('node:assert/strict');
 const { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } = require('node:fs');
 const { homedir } = require('node:os');
 const { basename, dirname, join } = require('node:path');
-const { withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { clickFile, columnOf, emptyDirectory, entry, lists, machine, names, openFilesWorkspace, searchField } = require('./files-ui.cjs');
+const { clickFile, columnOf, emptyDirectory, entry, lists, machine, names, openFilesWorkspace, searchField, withWindow } = require('./files-ui.cjs');
 
 test('directory edits stay in the Vim buffer until the reviewed changes are applied', { timeout: 180000 }, () => withWindow('wangcai-edit', lists, async ({ home, page, errors }) => {
   writeFileSync(join(home, 'alpha.md'), 'alpha');

@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { workspaceAlias, type MachineConnection } from '@lengmoxxl/sdk';
 import type { MainContext } from '@lengmoxxl/sdk/channel';
 import { directoryIdentity, editDirectory, knownDirectoryPath, prepareDirectoryChanges } from './directory-edit';
-import { machineKey, type DirectoryEditBinding, type DirectoryEditDirectory, type DirectoryEditPreview, type DirectoryEditRequest, type DirectoryEditResult, type DirectoryEditSnapshot, type FileClick, type GitLetter, type GitStatus } from './shared';
+import { connectionFailure, machineKey, type DirectoryEditBinding, type DirectoryEditDirectory, type DirectoryEditPreview, type DirectoryEditRequest, type DirectoryEditResult, type DirectoryEditSnapshot, type FileClick, type GitLetter, type GitStatus } from './shared';
 import { createTransfers } from './transfer';
 
 export const keys = { '<leader>f': { global: true, insert: true, desc: '打开文件视图', event: 'core:show-view', data: { plugin: 'files' } } };
@@ -138,7 +138,8 @@ export async function activate(context: MainContext) {
         const status = await git(connection, path, ['status', '--porcelain=v2', '-z', '--untracked-files=all']);
         if (status.code !== 0) return null;
         return { root, states: readStatus(Buffer.from(status.stdout).toString('utf8')) };
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && connectionFailure(error.message)) throw error;
         // A machine without git, or a directory the command cannot run in, is just a picker with no marks.
         return null;
       }
@@ -165,13 +166,25 @@ export async function activate(context: MainContext) {
     try {
       await withConnection(machine, async (connection, keep) => {
         if (watchers.get(holder) !== watch) return;
+        let generation = connection.state.generation;
         const stops = await Promise.all(paths.map(path => connection.fs.watch(path, {}, () => {
           if (watchers.get(holder) === watch) context.ui.publish('changed', { holder, path });
-        }).catch(() => undefined)));
+        }).catch(error => {
+          // A timed-out watch may already be registered on the server under an ID we cannot release.
+          if (watchers.get(holder) === watch && error instanceof Error && connectionFailure(error.message) === 'timeout') {
+            context.notify.error(`${machine.name} 监听目录超时，请稍后刷新`);
+          }
+        })));
         const close = () => { for (const stop of stops) stop?.(); };
-        if (watchers.get(holder) !== watch || !stops.some(Boolean)) { close(); return; }
+        if (watchers.get(holder) !== watch) { close(); return; }
+        // Even if every watch failed during a disconnect, catch up when the connection returns.
+        const off = connection.onState(state => {
+          if (watchers.get(holder) !== watch || state.status !== 'connected' || state.generation === generation) return;
+          generation = state.generation;
+          context.ui.publish('changed', { holder });
+        });
         const release = keep();
-        watch.close = () => { close(); release(); };
+        watch.close = () => { off(); close(); release(); };
       });
     } finally {
       if (!watch.close && watchers.get(holder) === watch) watchers.delete(holder);

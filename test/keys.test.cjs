@@ -2,8 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
-const { until, withWindow } = require('@lengmoxxl/wangcai-testkit');
-const { baseBar, basePath, columnOf, columnRow, columns, cursor, entry, held, lists, names, openFilesWorkspace, resizeHandle, searchBox, searchCount, searchField, shownPanel, width } = require('./files-ui.cjs');
+const { until } = require('@lengmoxxl/wangcai-testkit');
+const { baseBar, basePath, columnOf, columnRow, columns, cursor, entry, focusedColumn, held, lists, names, openFilesWorkspace, refreshFiles, resizeHandle, searchBox, searchCount, searchField, shownPanel, width, withWindow } = require('./files-ui.cjs');
 
 test('the keys walk the columns, search tracks matches in the focused column, and a drag widens a column', { timeout: 180000 }, () => withWindow('wangcai-keys', lists, async ({ home, page, errors }) => {
   mkdirSync(join(home, 'sub/deep'), { recursive: true });
@@ -39,6 +39,14 @@ test('the keys walk the columns, search tracks matches in the focused column, an
   const listed = await names(directory);
   assert.ok(listed.indexOf('sub/') < listed.indexOf('alpha.md'), 'directories precede files');
   assert.deepEqual(await held(page), [listed[0], home]);
+  const refreshFromKeyboard = async () => {
+    await page.keyboard.press('Shift+Tab');
+    assert.ok(await refreshFiles(page).evaluate(button => button === document.activeElement));
+    await page.keyboard.press('Enter');
+    await until(() => refreshFiles(page).isEnabled());
+  };
+  await refreshFromKeyboard();
+  assert.equal(await focusedColumn(page), home);
   const block = directory.locator('.cm-fat-cursor').first();
   const blockX = async () => (await block.boundingBox())?.x;
   await block.waitFor();
@@ -80,6 +88,9 @@ test('the keys walk the columns, search tracks matches in the focused column, an
   assert.deepEqual(await held(page), [listed[0], home]);
   // `/` opens a box over the top right of the panel, and what it holds picks its match as it is typed.
   await search('sub');
+  await refreshFromKeyboard();
+  assert.ok(await searchField(page).evaluate(input => input === document.activeElement));
+  assert.equal(await searchField(page).inputValue(), 'sub');
   const box = await searchBox(page).boundingBox();
   const panel = await shownPanel(page).boundingBox();
   const bar = await baseBar(page).boundingBox();
