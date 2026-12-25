@@ -263,10 +263,13 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
     const listing = columns.get(parent);
     if (listing && !listing.entries.some((entry) => entry.name === nameOf(compare))) setCompare(undefined);
   }, [compare, columns, directories]);
-  const transfer = (direction: TransferDirection, path: string) => {
+  const dismissMenu = (action: () => void) => {
     restoreFocus.current ||= menu !== undefined;
     setMenu(undefined);
-    startTransfer(direction, directory.machine, path);
+    action();
+  };
+  const transfer = (direction: TransferDirection, path: string) => {
+    dismissMenu(() => startTransfer(direction, directory.machine, path));
   };
   // The menu is placed against the panel, so the pointer's place in it is where it opens, kept inside its edges.
   const openMenu = (event: MouseEvent, column: string, item: DirectoryEntry) => {
@@ -328,7 +331,7 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
         if ('steps' in result) next.state = { phase: 'ready', ...result };
         else {
           context.notify.error(editProblem(next, result.problem));
-          next.state = { phase: 'failed' };
+          next.state = { phase: 'failed', stage: 'preview' };
         }
         tab.paint();
       };
@@ -352,7 +355,7 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
       directory.removed || childOf(directory.path, name) !== change.name ||
       (source !== undefined && (source.directory.removed || originPath(source) !== change.from)))) {
       context.notify.error(editProblem(review, '目录已变化，请重新预览'));
-      review.state = { phase: 'failed', steps };
+      review.state = { phase: 'failed', stage: 'apply', steps };
       tab.paint();
       return;
     }
@@ -378,8 +381,8 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
           }
         }
       }
-      const known = new Set([...locations.get(owner)?.keys() ?? [], ...editedElsewhere]);
-      const directories = [...known].map<DirectoryEditDirectory>((path) => ({ path, editedElsewhere: editedElsewhere.has(path) ? true : undefined }));
+      const knownPaths = new Set([...locations.get(owner)?.keys() ?? [], ...editedElsewhere]);
+      const directories = [...knownPaths].map<DirectoryEditDirectory>((path) => ({ path, editedElsewhere: editedElsewhere.has(path) ? true : undefined }));
       const result = await context.ui.request<DirectoryEditResult>('edit-directory', { ...request, reviewed: { steps, directoryStamp }, directories });
       const replaced = new Set<string>();
       for (const name of result.created ?? []) {
@@ -396,7 +399,7 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
       if (problem && !result.applied.length) {
         if (result.created?.length || result.changedOnDisk) refresh();
         context.notify.error(editProblem(review, problem));
-        review.state = { phase: 'failed', steps };
+        review.state = { phase: 'failed', stage: 'apply', steps };
         return;
       }
       const applied = result.applied.map((index) => changes[index]);
@@ -482,7 +485,7 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
     } catch (error) {
       const problem = error instanceof Error ? error.message : String(error);
       context.notify.error(editProblem(review, problem));
-      review.state = { phase: 'failed', steps };
+      review.state = { phase: 'failed', stage: 'apply', steps };
     } finally {
       if (review.state.phase === 'failed') tab.paint();
       else closeReview();
@@ -548,6 +551,7 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
   const release = () => {
     drag.current = undefined;
   };
+  const menuPath = menu && childOf(menu.column, menu.name);
   return <div className="file-columns" tabIndex={review ? -1 : undefined} onKeyDownCapture={(event) => {
     if (tab.resolving && !tab.review && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
@@ -606,14 +610,9 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
       })}
     </div>
     <div className="file-vim-panels" ref={setVimPanels} hidden={review !== undefined} />
-    {menu && <div className="file-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
-      <button role="menuitem" onClick={() => transfer('download', childOf(menu.column, menu.name))}>下载到 Downloads</button>
-      <button role="menuitem" onClick={() => {
-        const path = childOf(menu.column, menu.name);
-        restoreFocus.current = true;
-        setMenu(undefined);
-        compareFile(path);
-      }}>{compare === childOf(menu.column, menu.name) ? '取消比较选择' : compare !== undefined ? '与已选文件比较' : '选择以比较'}</button>
+    {menu && menuPath && <div className="file-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+      <button role="menuitem" onClick={() => transfer('download', menuPath)}>下载到 Downloads</button>
+      <button role="menuitem" onClick={() => dismissMenu(() => compareFile(menuPath))}>{compare === menuPath ? '取消比较选择' : compare !== undefined ? '与已选文件比较' : '选择以比较'}</button>
     </div>}
     {review ? <DirectoryEditReview path={review.request.path} base={review.base} planned={review.request.changes} state={review.state}
       onBack={closeReview} onApply={() => void applyChanges()} /> : <>

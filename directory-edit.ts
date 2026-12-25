@@ -644,7 +644,7 @@ export async function editDirectory(connection: MachineConnection, cwd: string, 
   reviewed: DirectoryEditSnapshot, directories: DirectoryEditDirectory[], bindings: DirectoryEditBinding[] = [],
   signal?: AbortSignal): Promise<DirectoryEditResult> {
   const disk = directoryDisk(connection);
-  const aliases: Record<string, string> = {};
+  const aliases = new Map<string, string>();
   const knownPrefixes = new Map<string, Set<string>>();
   if (changes.some(changesDirectoryLocation)) {
     for (const { path } of directories) {
@@ -666,26 +666,27 @@ export async function editDirectory(connection: MachineConnection, cwd: string, 
     const originalParent = await disk.directoryPath(posix.dirname(original));
     if (originalParent === undefined) continue;
     for (const prefix of prefixes) {
-      if (prefix === original || aliases[prefix] !== undefined) continue;
+      if (prefix === original || aliases.has(prefix)) continue;
       const parent = await disk.directoryPath(posix.dirname(prefix));
       if (parent === undefined || (parent !== originalParent && !await disk.sameEntry(parent, originalParent))) continue;
       if (!await disk.sameEntry(original, prefix)) continue;
       const spelling = posix.basename(prefix);
       if (spelling !== name && await disk.readLink(original) !== undefined &&
         await disk.matchingSpelling(originalParent, spelling, [name]) === undefined) continue;
-      aliases[prefix] = original;
+      aliases.set(prefix, original);
     }
   }
+  const aliasEntries = [...aliases];
   const protectedPaths = directories.flatMap(({ path, editedElsewhere }) => editedElsewhere ? [path] : []);
   const { steps, directoryStamp, protectedConflict, detached, parentIds, sourceIds } =
-    await prepareDirectoryChanges(connection, cwd, changes, { disk, bindings, protectedPaths, aliases: Object.entries(aliases) });
+    await prepareDirectoryChanges(connection, cwd, changes, { disk, bindings, protectedPaths, aliases: aliasEntries });
   if (directoryStamp !== reviewed.directoryStamp || steps.length !== reviewed.steps.length || steps.some(({ change }, index) => {
     const seen = reviewed.steps[index];
     return change.name !== seen.name || change.from !== seen.from || change.isDirectory !== seen.isDirectory ||
       change.copy !== seen.copy || change.remove !== seen.remove;
   })) return { applied: [], problem: '目录已变化，请重新预览' };
   if (protectedConflict) return { applied: [], problem: '请先处理其他标签页中该目录的变更' };
-  const matchedAliases = Object.entries(aliases);
+  const matchedAliases = aliasEntries;
   const identityAt = async (path: string, followLinks = true) => (await disk.identities([path], followLinks).catch(() => undefined))?.[0];
   const beforeMove = new Map<string, string>();
   if (steps.some(({ crossesVolume }) => crossesVolume)) {
@@ -726,7 +727,7 @@ export async function editDirectory(connection: MachineConnection, cwd: string, 
   const applied: number[] = [];
   const created: string[] = [];
   const directoryPaths: Record<number, DirectoryEditPaths> = {};
-  const result = { applied, created, aliases, detached: [...detached], directoryPaths };
+  const result = { applied, created, aliases: Object.fromEntries(aliasEntries), detached: [...detached], directoryPaths };
   const checkDirectories = async (bindings: DirectoryBinding[], expected: Map<string, string>, followLinks: boolean) => {
     if (!bindings.length) return;
     const paths = new Map(bindings.map(({ path, original }) => [path, expected.get(original)]));

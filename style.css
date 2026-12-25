@@ -79,8 +79,8 @@
 .file-transfer-bytes { color: var(--wc-muted); font-variant-numeric: tabular-nums; }
 
 .file-edit-button { flex-shrink: 0; padding: 3px 7px; border: 0; border-radius: 4px; color: var(--wc-foreground); background: transparent; font: inherit; cursor: pointer; }
-.file-edit-button:hover:not(:disabled, [aria-disabled=true]), .file-edit-primary { background: var(--wc-overlay); }
-.file-edit-button:disabled, .file-edit-button[aria-disabled=true] { opacity: 0.45; cursor: default; }
+.file-edit-button:hover:not(:disabled), .file-edit-primary { background: var(--wc-overlay); }
+.file-edit-button:disabled { opacity: 0.45; cursor: default; }
 .file-column-row[hidden] { display: none; }
 .file-edit-review { display: flex; flex: 1; min-height: 0; flex-direction: column; }
 .file-columns:focus, .file-edit-review:focus { outline: none; }

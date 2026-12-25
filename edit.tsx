@@ -223,7 +223,8 @@ export function recordApplied(state: EditorState, applied: PlannedChange[], comp
 export type DirectoryReviewState =
   | { phase: 'waiting' }
   | ({ phase: 'ready' | 'applying' } & DirectoryEditSnapshot)
-  | { phase: 'failed'; steps?: DirectoryChange[] };
+  | { phase: 'failed'; stage: 'preview' }
+  | { phase: 'failed'; stage: 'apply'; steps: DirectoryChange[] };
 
 export function DirectoryEditReview({ path, base, planned, state, onBack, onApply }: {
   path: string; base: string; planned: DirectoryChange[]; state: DirectoryReviewState;
@@ -234,6 +235,7 @@ export function DirectoryEditReview({ path, base, planned, state, onBack, onAppl
   const { phase } = state;
   const ready = phase === 'ready';
   const applying = phase === 'applying';
+  const steps = 'steps' in state ? state.steps : planned;
   useLayoutEffect(() => {
     const panel = dialog.current?.closest('.sidebar-panel');
     const focus = () => (confirm.current?.disabled ? dialog.current : confirm.current)?.focus();
@@ -249,19 +251,19 @@ export function DirectoryEditReview({ path, base, planned, state, onBack, onAppl
   return <div ref={dialog} tabIndex={-1} className="file-edit-review" role="dialog" aria-label="文件变更预览">
     <strong className="file-edit-summary">文件变更预览</strong>
     {phase === 'waiting' ? <div className="file-edit-changes file-edit-problem" role="status">读取目录…</div> : <ul className="file-edit-changes">
-      {(state.steps ?? planned).map((change) => {
+      {steps.map((change) => {
         const destination = childOf(path, change.name);
-        const name = displayPath(base, destination);
+        const shown = displayPath(base, destination);
         const key = `${change.remove ? 'remove' : 'write'}:${change.name}`;
-        if (change.remove) return <li key={key}>移到废纸篓 {entryText({ ...change, name })}</li>;
-        if (change.from === undefined) return <li key={key}>新建 {entryText({ ...change, name })}</li>;
+        if (change.remove) return <li key={key}>移到废纸篓 {entryText({ ...change, name: shown })}</li>;
+        if (change.from === undefined) return <li key={key}>新建 {entryText({ ...change, name: shown })}</li>;
         const source = childOf(path, change.from);
         const action = change.copy ? '复制' : parentOf(source) === parentOf(destination) ? '重命名' : '移动';
         const from = displayPath(base, source);
-        return <li key={key}>{action} {entryText({ ...change, name: from })} → {entryText({ ...change, name })}</li>;
+        return <li key={key}>{action} {entryText({ ...change, name: from })} → {entryText({ ...change, name: shown })}</li>;
       })}
     </ul>}
-    {phase === 'failed' && <div className="file-edit-problem" role="status">{state.steps ? '应用失败' : '预览失败'}，返回编辑后可重新预览</div>}
+    {phase === 'failed' && <div className="file-edit-problem" role="status">{state.stage === 'apply' ? '应用失败' : '预览失败'}，返回编辑后可重新预览</div>}
     <div className="file-edit-footer">
       <button type="button" className="file-edit-button" title="返回编辑 (Esc 或 n)" disabled={applying} onClick={onBack}>返回<kbd aria-hidden="true">Esc</kbd></button>
       <button type="button" className="file-edit-button file-edit-primary" title="应用 (Enter 或 y)" ref={confirm} disabled={!ready} onClick={onApply}>

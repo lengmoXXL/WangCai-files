@@ -87,7 +87,7 @@ type ColumnProps = Rows & {
   target?: { name?: string; line?: number };
   buffers: ColumnBuffers;
   onFocus: (path: string) => void;
-  onBufferChange: (edited: boolean) => void;
+  onBufferChange: () => void;
   onCommand: (command: ColumnCommand, path: string, entry?: DirectoryEntry) => void;
   onMenu: (event: MouseEvent, path: string, entry: DirectoryEntry) => void;
 };
@@ -116,6 +116,10 @@ export function FileColumn(props: ColumnProps) {
       const line = event.target instanceof Element ? event.target.closest('.cm-line') : null;
       return line && view.contentDOM.contains(line) ? view.posAtDOM(line) : undefined;
     };
+    const pointerEntry = (event: MouseEvent, view: EditorView) => {
+      const at = pointerLine(event, view);
+      return { at, entry: at === undefined ? undefined : entryAt(view.state, at) };
+    };
     const handlers = [
         vim(),
         panels({ bottomContainer }),
@@ -139,14 +143,12 @@ export function FileColumn(props: ColumnProps) {
           },
           click(event, view) {
             if (getCM(view)?.state.vim?.insertMode) return false;
-            const at = pointerLine(event, view);
-            const entry = at === undefined ? undefined : entryAt(view.state, at);
+            const { entry } = pointerEntry(event, view);
             if (entry && view.state.selection.main.empty) latest.current.props.onCommand('open', entry.directory.path, entry);
           },
           contextmenu(event, view) {
             if (getCM(view)?.state.vim?.insertMode) return false;
-            const at = pointerLine(event, view);
-            const entry = at === undefined ? undefined : entryAt(view.state, at);
+            const { at, entry } = pointerEntry(event, view);
             if (at === undefined || !entry || entry.isDirectory) return false;
             view.dispatch({ selection: { anchor: at } });
             view.focus();
@@ -160,7 +162,7 @@ export function FileColumn(props: ColumnProps) {
         EditorView.updateListener.of(({ docChanged, startState, state }) => {
           const hasContent = state.doc.length > 0;
           if (hasContent !== (startState.doc.length > 0)) setHasContent(hasContent);
-          if (docChanged && (bufferChanged(startState) || bufferChanged(state))) latest.current.props.onBufferChange(true);
+          if (docChanged && (bufferChanged(startState) || bufferChanged(state))) latest.current.props.onBufferChange();
         }),
     ];
     const { props: initial, rowsConfig, doc } = latest.current;
@@ -177,7 +179,7 @@ export function FileColumn(props: ColumnProps) {
     if (cm) clipboard.connect(cm, view);
     cm?.on('vim-mode-change', () => {
       setInserting(Boolean(cm.state.vim?.insertMode));
-      latest.current.props.onBufferChange(false);
+      latest.current.props.onBufferChange();
     });
     // Vim's native paste listener enters insert mode before its CodeMirror handlers run.
     const paste = (event: ClipboardEvent) => {
@@ -228,7 +230,7 @@ export function FileColumn(props: ColumnProps) {
     const selection = changed || number !== line.number
       ? { anchor: next.from + (name !== undefined && name === nextLines.origins.get(number)?.name ? Math.min(head - line.from, next.length) : 0) }
       : undefined;
-    const effects = state.facet(rows) !== rowsConfig || state.readOnly === writable
+    const effects = state.facet(rows) !== rowsConfig || state.readOnly !== !writable
       ? config.reconfigure(columnConfig(rowsConfig, writable)) : undefined;
     if (refresh) loaded.current = listing;
     if (nextLines !== lines) {

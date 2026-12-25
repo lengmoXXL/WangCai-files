@@ -75,22 +75,26 @@ export async function activate(context: MainContext) {
   };
 
   const transfers = createTransfers(context, withConnection);
-  const handlers = ['list', 'resolve'].map((method) => context.ui.handle(method, ({ machine, path, workspaceId, base, knownDirectories }: {
-    machine: FileClick['machine']; path?: string; workspaceId?: string; base?: string; knownDirectories?: DirectoryEditBinding[];
+  const handlers: (() => void)[] = [];
+  handlers.push(context.ui.handle('list', ({ machine, path, workspaceId }: {
+    machine: FileClick['machine']; path?: string; workspaceId?: string;
   }) =>
     withConnection(machine, async (connection) => {
-      if (method === 'resolve') {
-        const target = path === undefined ? await context.request<string>(workspaceAlias, 'cwd', { workspaceId }) : posix.resolve(base!, path);
-        const stat = await connection.fs.stat(target);
-        if (!stat) throw new Error(`路径不存在: ${target}`);
-        const resolved = stat.isDirectory && knownDirectories?.length ? await knownDirectoryPath(connection, target, knownDirectories) : target;
-        return { type: stat.isDirectory ? 'directory' : 'file', machine, path: resolved };
-      }
       const directory = path ?? await context.request<string>(workspaceAlias, 'cwd', { workspaceId });
       const [identity, entries] = await Promise.all([directoryIdentity(connection, directory), connection.fs.readDirectory(directory)]);
       const hidden = transfers.hiddenEntry(machine, directory);
       entries.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name));
       return { identity, entries: hidden ? entries.filter((entry) => entry.name !== hidden) : entries };
+    })));
+  handlers.push(context.ui.handle('resolve', ({ machine, path, workspaceId, base, knownDirectories }: {
+    machine: FileClick['machine']; path?: string; workspaceId?: string; base?: string; knownDirectories?: DirectoryEditBinding[];
+  }) =>
+    withConnection(machine, async (connection) => {
+      const target = path === undefined ? await context.request<string>(workspaceAlias, 'cwd', { workspaceId }) : posix.resolve(base!, path);
+      const stat = await connection.fs.stat(target);
+      if (!stat) throw new Error(`路径不存在: ${target}`);
+      const resolved = stat.isDirectory && knownDirectories?.length ? await knownDirectoryPath(connection, target, knownDirectories) : target;
+      return { type: stat.isDirectory ? 'directory' : 'file', machine, path: resolved };
     })));
 
   const directoryOperations = new Map<string, Promise<unknown>>();

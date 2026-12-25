@@ -10,6 +10,8 @@ export const sourceChanged = '源文件已变化，请重新传输';
 export interface TransferStorage {
   fileSize(path: string): Promise<number | undefined>;
   prepare(directory: string): Promise<void>;
+  // Offsets are byte positions and always a multiple of blockSize; read returns the block at that offset, up to
+  // `length` bytes, and write stores one block there. The remote side skips whole blocks for these calls.
   read(path: string, offset: number, length: number): Promise<Uint8Array>;
   write(path: string, offset: number, data: Uint8Array): Promise<void>;
   fitsName(path: string): Promise<boolean>;

@@ -66,23 +66,30 @@ export function useListings(context: UiContext, directory: FileClick, base: stri
   // A busy directory can need back-to-back snapshots. Only its first read blocks the button.
   const reads = useRef(new Map<string, { initial: boolean; again: boolean } | null>());
   const updateLoading = () => setLoading([...reads.current.values()].some(read => read?.initial));
+  // A refresh asked for while one is in flight runs once more, as long as it is still the current request.
+  const repeat = async (pending: { again: boolean }, work: () => Promise<boolean>) => {
+    do {
+      pending.again = false;
+      if (!await work()) return;
+    } while (pending.again);
+  };
   const read = useCallback(async (path: string) => {
     const active = reads.current.get(path);
     if (active) { active.again = true; return; }
     const pending = { initial: !reads.current.has(path), again: false };
     reads.current.set(path, pending);
     const current = () => reads.current.get(path) === pending;
-    do {
-      pending.again = false;
+    await repeat(pending, async () => {
       const listing = await requestDirectory<DirectoryListing>(context, 'list', { machine, path }, current);
-      if (!current()) return;
+      if (!current()) return false;
       if (listing) setColumns(previous => new Map(previous).set(path, listing));
       if (pending.initial) {
         pending.initial = false;
         updateLoading();
       }
-    } while (pending.again);
-    reads.current.set(path, null);
+      return true;
+    });
+    if (current()) reads.current.set(path, null);
   }, [context, machine]);
 
   useLayoutEffect(() => () => reads.current.clear(), []);
@@ -94,22 +101,22 @@ export function useListings(context: UiContext, directory: FileClick, base: stri
   }, [directories, read, revision]);
 
   const [git, setGit] = useState<{ workspace: string; root: string; marks: Map<string, GitLetter> }>();
-  const checking = useRef<{ again: boolean }>(undefined);
+  const checking = useRef<{ again: boolean } | null>(null);
   const readMarks = useCallback(async () => {
     if (!workspace) return;
     if (checking.current) { checking.current.again = true; return; }
     const pending = { again: false };
     checking.current = pending;
     const current = () => checking.current === pending;
-    do {
-      pending.again = false;
+    await repeat(pending, async () => {
       const status = await requestDirectory<GitStatus | null>(context, 'git-status', { machine, path: workspace }, current);
-      if (!current()) return;
+      if (!current()) return false;
       if (status !== undefined) setGit({ workspace, root: status?.root ?? '', marks: status ? markFolders(status) : new Map() });
-    } while (pending.again);
-    checking.current = undefined;
+      return true;
+    });
+    if (current()) checking.current = null;
   }, [context, machine, workspace]);
-  useLayoutEffect(() => () => { checking.current = undefined; }, [readMarks]);
+  useLayoutEffect(() => () => { checking.current = null; }, [readMarks]);
   useEffect(() => { void readMarks(); }, [readMarks, directory, revision]);
 
   const refresh = useCallback((replaced?: Set<string>) => {
@@ -130,7 +137,7 @@ export function useListings(context: UiContext, directory: FileClick, base: stri
     const off = context.ui.subscribe<{ holder: string; path?: string }>('changed', event => {
       if (event.holder !== holder) return;
       if (event.path === undefined) {
-        checking.current = undefined;
+        checking.current = null;
         refresh();
         return;
       }

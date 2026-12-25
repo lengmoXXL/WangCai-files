@@ -17,6 +17,8 @@ const registers = new WeakMap<string[], RegisteredRows & { machine: string }>();
 let current: Operation | undefined;
 let transferOrder = 0;
 
+const linewiseText = (text: string) => text.endsWith('\n') ? text : `${text}\n`;
+
 function wholeLines({ state, from, to }: Read): RegisteredRows | undefined {
   if (from >= to) return undefined;
   const { doc } = state;
@@ -32,7 +34,7 @@ function wholeLines({ state, from, to }: Read): RegisteredRows | undefined {
   }
   if (!rows.size) return undefined;
   const text = doc.sliceString(from, to);
-  return { text: text.endsWith('\n') ? text : `${text}\n`, rows };
+  return { text: linewiseText(text), rows };
 }
 
 // Follow the native register, including commands executed by Ex and dot repeat.
@@ -58,7 +60,7 @@ controller.pushText = (name, operator, text, linewise, blockwise) => {
   operation.register = undefined;
   if (!read || !linewise || blockwise || name === '_' || name === '+' || (operator !== 'yank' && operator !== 'delete')) return;
   const content = wholeLines(read);
-  if (content?.text !== (text.endsWith('\n') ? text : `${text}\n`)) return;
+  if (content?.text !== linewiseText(text)) return;
   const chosen = getRegister(controller.isValidRegister(name) ? name : operator === 'yank' ? '0' : '1');
   const saved = chosen.toString();
   if (!chosen.linewise || chosen.blockwise || !saved.endsWith(content.text)) return;
@@ -98,6 +100,7 @@ export function trackVimEntries(machine: string) {
       const text = insert.toString();
       const copies = (value: string) => value.length % content.text.length === 0 &&
         value === content.text.repeat(value.length / content.text.length) ? value.length / content.text.length : 0;
+      // Vim strips one trailing newline from a visual-line paste, so put it back before comparing.
       let count = copies(replace ? `${text}\n` : text);
       const after = !replace && !count && text.startsWith('\n');
       if (after) count = copies(`${text.slice(1)}\n`);

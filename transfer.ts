@@ -9,10 +9,9 @@ import type { MachineConnection } from '@lengmoxxl/sdk';
 import { notifyLife } from '@lengmoxxl/sdk/bridge';
 import type { MainContext } from '@lengmoxxl/sdk/channel';
 import { blockSize, localStorage, remoteStorage, sourceChanged, type TransferStorage } from './transfer-io';
-import type { FileClick, TransferDirection, TransferStatus } from './shared';
+import { transferMessage, type FileClick, type TransferDirection, type TransferStatus } from './shared';
 
-type Machine = FileClick['machine'];
-type UseConnection = <T>(machine: Machine, run: (connection: MachineConnection) => Promise<T>) => Promise<T>;
+type UseConnection = <T>(machine: FileClick['machine'], run: (connection: MachineConnection) => Promise<T>) => Promise<T>;
 type TransferInput = { path: string; name: string } | { data: Buffer; name: string };
 
 // Electron reads only the first item of a format. AppKit counts Finder selections and resolves file references.
@@ -88,14 +87,6 @@ function numberedName(name: string, number: number, limit = Infinity) {
   return `${stem.slice(0, end)}${ending}`;
 }
 
-// The failure text as the user reads it: a lost connection says what to do.
-function transferMessage(message: string) {
-  for (const disconnected of ['Machine is not connected.', 'Disconnected. Reconnecting…', 'Connection lost; input was not replayed.']) {
-    if (message === disconnected || message.startsWith(`${disconnected}。`)) return `连接已断开，请重连后重试${message.slice(disconnected.length)}`;
-  }
-  return message;
-}
-
 export function createTransfers(context: MainContext, withConnection: UseConnection) {
   let status: TransferStatus | null = null;
   let running: Promise<void> | undefined;
@@ -112,7 +103,7 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
     if (next?.phase === 'done') hideTimer = setTimeout(() => show(null), notifyLife);
   }
 
-  async function useStorage<T>(machine: Machine, action: (storage: TransferStorage) => Promise<T>) {
+  async function useStorage<T>(machine: FileClick['machine'], action: (storage: TransferStorage) => Promise<T>) {
     if (!machine.host) return action(localStorage);
     let connected = false;
     try {
@@ -126,7 +117,7 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
     }
   }
 
-  async function transfer(direction: TransferDirection, machine: Machine, path: string, workspaceId?: string) {
+  async function transfer(direction: TransferDirection, machine: FileClick['machine'], path: string, workspaceId?: string) {
     const download = direction === 'download';
     const id = randomUUID();
     const destination = download ? join(homedir(), 'Downloads') : posix.resolve(path);
@@ -149,7 +140,7 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
         progress.total = size;
         signal.throwIfAborted();
         if (download) await mkdir(destination, { recursive: true });
-        stageEntry = { directory: destination, host: download ? undefined : machine.host, name: stageName };
+        stageEntry = { directory: destination, host: download || !machine.host ? undefined : machine.host, name: stageName };
         await target.prepare(stage);
         try {
           show(progress);
@@ -186,13 +177,13 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
       });
       show({ ...progress, phase: 'done', name: posix.basename(saved), path: saved });
     } catch (error) {
-      context.notify.error(transferMessage((error as Error).message));
+      if (!signal.aborted) context.notify.error(transferMessage((error as Error).message));
       show(null);
     }
   }
 
   return {
-    start(direction: TransferDirection, machine: Machine, path: string, workspaceId?: string) {
+    start(direction: TransferDirection, machine: FileClick['machine'], path: string, workspaceId?: string) {
       if (running) { context.notify.warn('正在传输一个文件'); return; }
       if (!posix.isAbsolute(path)) { context.notify.warn('传输路径必须是绝对路径'); return; }
       running = Promise.resolve().then(() => transfer(direction, machine, path, workspaceId)).finally(() => {
@@ -208,8 +199,8 @@ export function createTransfers(context: MainContext, withConnection: UseConnect
       // A transfer past its last abort checkpoint can still finish during that await and arm a fresh hide.
       clearTimeout(hideTimer);
     },
-    hiddenEntry(machine: Machine, directory: string) {
-      if (stageEntry?.directory === directory && (stageEntry.host || undefined) === (machine.host || undefined)) {
+    hiddenEntry(machine: FileClick['machine'], directory: string) {
+      if (stageEntry?.directory === directory && stageEntry.host === (machine.host || undefined)) {
         return stageEntry.name;
       }
     },

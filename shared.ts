@@ -4,10 +4,25 @@ export type { FileClick } from '@lengmoxxl/sdk';
 // The identity of a machine: the id, plus the host that tells two machines with one id apart.
 export const machineKey = (machine: FileClick['machine']) => `${machine.id}|${machine.host ?? ''}`;
 
+const lostConnection = [
+  { message: 'Machine is not connected.', prefix: 'Machine is not connected' },
+  { message: 'Disconnected. Reconnecting…', prefix: 'Disconnected. Reconnecting' },
+  { message: 'Connection lost; input was not replayed.', prefix: 'Connection lost' },
+];
+
 // IPC preserves the SDK message but drops the error code. A path can itself contain a code.
 export function connectionFailure(message: string) {
   if (/^(?:(?:\w+|SSH tunnel) timed out|(?:\w+ )?ETIMEDOUT)\b/.test(message)) return 'timeout';
-  if (/^(?:Connection lost|Machine is not connected|Disconnected\. Reconnecting|(?:\w+ )?(?:ECONNRESET|ECONNREFUSED|EPIPE|EHOSTUNREACH|ENETUNREACH))\b/.test(message)) return 'disconnected';
+  if (lostConnection.some(({ prefix }) => message.startsWith(prefix)) ||
+    /^(?:\w+ )?(?:ECONNRESET|ECONNREFUSED|EPIPE|EHOSTUNREACH|ENETUNREACH)\b/.test(message)) return 'disconnected';
+}
+
+// The failure text as the user reads it: a lost connection says what to do.
+export function transferMessage(message: string) {
+  for (const { message: lost } of lostConnection) {
+    if (message === lost || message.startsWith(`${lost}。`)) return `连接已断开，请重连后重试${message.slice(lost.length)}`;
+  }
+  return message;
 }
 
 export const childOf = (base: string, name: string) => `${base === '/' ? '' : base}/${name}`;
