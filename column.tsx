@@ -7,14 +7,14 @@ import { directoryEditing, directoryLines, bufferChanged, hasDirectoryChanges, l
 import { entryText, type DirectoryListing, type GitLetter } from './shared';
 import { trackVimEntries } from './vim-registers';
 
-export type ColumnCommand = 'parent' | 'open' | 'download' | 'upload' | 'search' | 'review';
+export type ColumnCommand = 'parent' | 'open' | 'download' | 'upload' | 'search' | 'review' | 'compare';
 const commands = new Map<string, ColumnCommand>([
   ['H', 'parent'], ['<Left>', 'parent'],
   ['L', 'open'], ['<Right>', 'open'], ['<CR>', 'open'],
-  ['D', 'download'], ['/', 'search'], ['=', 'review'],
+  ['D', 'download'], ['/', 'search'], ['=', 'review'], ['C', 'compare'],
 ]);
 
-type Rows = { opened?: string; marks?: ReadonlyMap<string, GitLetter>; search?: { needle: string; current?: number } };
+type Rows = { opened?: string; marks?: ReadonlyMap<string, GitLetter>; search?: { needle: string; current?: number }; compare?: string };
 const rows = Facet.define<Rows, Rows | undefined>({ combine: (values) => values[0] });
 const config = new Compartment();
 const bindings = new Compartment();
@@ -51,12 +51,14 @@ const rowMarks = ViewPlugin.fromClass(class {
       if (!entry && !text) continue;
       const path = entry && originPath(entry);
       const git = path ? config.marks?.get(path) : undefined;
+      const compared = path !== undefined && path === config.compare;
       const name = entry && text === entryText(entry) ? entry.name : text;
       const attributes: Record<string, string> = {
         'data-kind': (entry?.isDirectory ?? text.endsWith('/')) ? 'directory' : 'file',
-        title: git ? `${name} · ${gitLabels[git]}` : name,
+        title: [name, git && gitLabels[git], compared && '已选择比较'].filter(Boolean).join(' · '),
       };
       if (git) attributes['data-git'] = git;
+      if (compared) attributes['data-compare'] = '';
       if (path && path === config.opened) attributes['aria-current'] = 'true';
       marks.push(Decoration.line({ attributes }).range(from));
       if (needle) {
@@ -91,14 +93,14 @@ type ColumnProps = Rows & {
 };
 
 export function FileColumn(props: ColumnProps) {
-  const { location, bottomContainer, buffers, listing, marks, opened, active, readOnly, target, search } = props;
+  const { location, bottomContainer, buffers, listing, marks, opened, active, readOnly, target, search, compare } = props;
   const { path } = location;
   const list = useRef<HTMLElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const [inserting, setInserting] = useState(false);
   const [hasContent, setHasContent] = useState(false);
   const loaded = useRef<DirectoryListing>(undefined);
-  const rowsConfig = useMemo(() => ({ marks, opened, search }), [marks, opened, search]);
+  const rowsConfig = useMemo(() => ({ marks, opened, search, compare }), [marks, opened, search, compare]);
   const doc = useMemo(() => listing?.entries.length ? Text.of(listing.entries.map(entryText)) : Text.empty, [listing]);
   const buffer = buffers.get(location);
   const current = buffer && columnState(buffer);
@@ -130,7 +132,7 @@ export function FileColumn(props: ColumnProps) {
             if (!event.repeat) {
               if (state.inputState.prefixRepeat.length) Vim.handleKey(cm, '<Esc>', 'user');
               const entry = entryAt(view.state);
-              const from = command === 'open' || command === 'download' ? entry?.directory.path ?? path : path;
+              const from = command === 'open' || command === 'download' || command === 'compare' ? entry?.directory.path ?? path : path;
               latest.current.props.onCommand(command, from, entry);
             }
             return true;

@@ -120,6 +120,8 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
   const [search, setSearch] = useState<{ column: string; query: string }>();
   // The open context menu, placed against the panel, and the file it was opened on.
   const [menu, setMenu] = useState<{ column: string; name: string; x: number; y: number }>();
+  // The path picked as the old side of a comparison, waiting for the file it is compared against.
+  const [compare, setCompare] = useState<string>();
   const [raised, setRaised] = useState<DirectoryLocation>();
   const [vimPanels, setVimPanels] = useState<HTMLDivElement | null>(null);
   const drag = useRef<{ column: string; left: number; width: number }>(undefined);
@@ -239,6 +241,28 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
     if (item.isDirectory) setTarget({ column: path });
     showPath(item.isDirectory ? 'directory' : 'file', path);
   };
+  // The first press marks a file for comparison; the second opens the pair through the editor's git:// diff resource.
+  const compareFile = (path: string) => {
+    if (compare === path) {
+      setCompare(undefined);
+      return;
+    }
+    if (compare === undefined) {
+      setCompare(path);
+      return;
+    }
+    const old = compare;
+    setCompare(undefined);
+    showPath('file', `git://${path}@:worktree~:worktree?old=${old}`);
+  };
+  // An external rename or removal takes the selected file with it.
+  useEffect(() => {
+    if (compare === undefined) return;
+    const parent = parentOf(compare);
+    if (!directories.includes(parent)) return;
+    const listing = columns.get(parent);
+    if (listing && !listing.entries.some((entry) => entry.name === nameOf(compare))) setCompare(undefined);
+  }, [compare, columns, directories]);
   const transfer = (direction: TransferDirection, path: string) => {
     restoreFocus.current ||= menu !== undefined;
     setMenu(undefined);
@@ -247,7 +271,7 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
   // The menu is placed against the panel, so the pointer's place in it is where it opens, kept inside its edges.
   const openMenu = (event: MouseEvent, column: string, item: DirectoryEntry) => {
     const box = pane.current!.parentElement!.getBoundingClientRect();
-    setMenu({ column, name: item.name, x: Math.min(event.clientX - box.left, box.width - 144), y: Math.min(event.clientY - box.top, box.height - 36) });
+    setMenu({ column, name: item.name, x: Math.min(event.clientX - box.left, box.width - 144), y: Math.max(0, Math.min(event.clientY - box.top, box.height - 60)) });
   };
   // Going above the base raises it to the parent.
   const out = () => {
@@ -376,6 +400,10 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
         return;
       }
       const applied = result.applied.map((index) => changes[index]);
+      if (compare !== undefined && applied.some(({ change }) => !change.copy && (
+        change.isDirectory
+          ? containsPath(change.from ?? change.name, compare) || containsPath(change.name, compare)
+          : change.from === compare || change.name === compare))) setCompare(undefined);
       const editedDirectories = new Set<DirectoryLocation>();
       for (const { directory, source, change } of applied) {
         editedDirectories.add(directory);
@@ -472,6 +500,7 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
       setSearch({ column, query: '' });
     }
     else if (key === 'open' && entry) pick(column, entry);
+    else if (key === 'compare' && entry && !entry.isDirectory) compareFile(childOf(column, entry.name));
     else if (key === 'download' && entry && !entry.isDirectory) transfer('download', childOf(column, entry.name));
     else if (key === 'upload') transfer('upload', column);
   };
@@ -569,7 +598,7 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
         const editingElsewhere = editedBindings.some(({ path, identity }) => path !== column && identity === listing?.identity);
         return <div key={`${location.id}:${column}`} className="file-column" style={width === undefined ? undefined : { width, maxWidth: 'none' }}>
           <FileColumn location={location} bottomContainer={vimPanels} buffers={buffers} listing={listing} opened={shown[index + 1]} readOnly={readOnly || editingElsewhere}
-            marks={marks} active={column === active}
+            marks={marks} active={column === active} compare={compare}
             search={search?.column === column ? { needle: searchNeedle(search.query), current: target?.column === column ? target.line : undefined } : undefined}
             target={target?.column === column ? target : undefined} onFocus={activate} onBufferChange={onBufferChange} onCommand={command} onMenu={openMenu} />
           <div className="file-resize" role="separator" aria-orientation="vertical" aria-label={`调整 ${column} 的宽度`} onPointerDown={grab(column)} onPointerMove={widen} onPointerUp={release} onPointerCancel={release} />
@@ -579,9 +608,19 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
     <div className="file-vim-panels" ref={setVimPanels} hidden={review !== undefined} />
     {menu && <div className="file-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
       <button role="menuitem" onClick={() => transfer('download', childOf(menu.column, menu.name))}>下载到 Downloads</button>
+      <button role="menuitem" onClick={() => {
+        const path = childOf(menu.column, menu.name);
+        restoreFocus.current = true;
+        setMenu(undefined);
+        compareFile(path);
+      }}>{compare === childOf(menu.column, menu.name) ? '取消比较选择' : compare !== undefined ? '与已选文件比较' : '选择以比较'}</button>
     </div>}
     {review ? <DirectoryEditReview path={review.request.path} base={review.base} planned={review.request.changes} state={review.state}
       onBack={closeReview} onApply={() => void applyChanges()} /> : <>
+      {compare !== undefined && <div className="file-compare-footer" role="status">
+        <span className="file-compare-label" title={compare}>比较基准：{displayPath(base, compare)}</span>
+        <button type="button" className="file-edit-button" onMouseDown={(event) => event.preventDefault()} onClick={() => setCompare(undefined)}>取消比较</button>
+      </div>}
       {canPreview && <div className="file-edit-footer" data-editing>
         <button type="button" className="file-edit-button file-edit-primary" onClick={() => reviewChanges(active)}>
           预览<kbd aria-hidden="true">=</kbd>

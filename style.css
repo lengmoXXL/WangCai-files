@@ -90,3 +90,7 @@
 .file-edit-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; padding: 4px 6px; border-top: 1px solid var(--wc-border); }
 .file-edit-footer[data-editing] { justify-content: flex-start; }
 .file-edit-problem { padding: 4px 8px; color: var(--wc-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-view .cm-line[data-compare] { background: color-mix(in srgb, var(--wc-accent) 16%, transparent); box-shadow: inset 2px 0 0 var(--wc-accent); }
+.file-view .cm-line[data-compare]::after { color: var(--wc-accent); }
+.file-compare-footer { display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 4px 8px; border-top: 1px solid var(--wc-border); color: var(--wc-muted); }
+.file-compare-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
