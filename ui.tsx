@@ -263,13 +263,10 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
     const listing = columns.get(parent);
     if (listing && !listing.entries.some((entry) => entry.name === nameOf(compare))) setCompare(undefined);
   }, [compare, columns, directories]);
-  const dismissMenu = (action: () => void) => {
+  const transfer = (direction: TransferDirection, path: string) => {
     restoreFocus.current ||= menu !== undefined;
     setMenu(undefined);
-    action();
-  };
-  const transfer = (direction: TransferDirection, path: string) => {
-    dismissMenu(() => startTransfer(direction, directory.machine, path));
+    startTransfer(direction, directory.machine, path);
   };
   // The menu is placed against the panel, so the pointer's place in it is where it opens, kept inside its edges.
   const openMenu = (event: MouseEvent, column: string, item: DirectoryEntry) => {
@@ -612,7 +609,11 @@ function Picker({ context, directory, workspace, tab, startTransfer, retryWorksp
     <div className="file-vim-panels" ref={setVimPanels} hidden={review !== undefined} />
     {menu && menuPath && <div className="file-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
       <button role="menuitem" onClick={() => transfer('download', menuPath)}>下载到 Downloads</button>
-      <button role="menuitem" onClick={() => dismissMenu(() => compareFile(menuPath))}>{compare === menuPath ? '取消比较选择' : compare !== undefined ? '与已选文件比较' : '选择以比较'}</button>
+      <button role="menuitem" onClick={() => {
+        restoreFocus.current ||= menu !== undefined;
+        setMenu(undefined);
+        compareFile(menuPath);
+      }}>{compare === menuPath ? '取消比较选择' : compare !== undefined ? '与已选文件比较' : '选择以比较'}</button>
     </div>}
     {review ? <DirectoryEditReview path={review.request.path} base={review.base} planned={review.request.changes} state={review.state}
       onBack={closeReview} onApply={() => void applyChanges()} /> : <>
@@ -729,7 +730,7 @@ function openTab(context: UiContext, workspaceId?: string) {
   }, mount(container: HTMLElement) {
     container.style.fontFamily = font.family;
     const mounted = createRoot(container);
-    tab.paint = () => mounted.render(<Page context={context} workspaceId={workspaceId} tab={tab} />);
+    tab.paint = () => mounted.render(<Page context={context} workspaceId={tab.key || undefined} tab={tab} />);
     tab.paint();
     return { onSelect: tab.paint, dispose: () => { tab.paint = () => {}; mounted.unmount(); } };
   } });
@@ -745,6 +746,7 @@ export async function mount(_container: HTMLElement, context: UiContext) {
       tabs.delete('');
       unassigned.key = activeWorkspaceId;
       tabs.set(activeWorkspaceId, unassigned);
+      unassigned.paint();
     }
   });
   void context.global.publish('workspace:query', null);

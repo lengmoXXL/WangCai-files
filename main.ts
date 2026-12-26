@@ -36,10 +36,6 @@ function readStatus(stdout: string): Record<string, GitLetter> {
   return states;
 }
 
-// A git run over a connection, with the index lock off so reading never takes the lock a writer wants.
-const git = (connection: MachineConnection, cwd: string, args: string[]) =>
-  connection.subprocess.exec('git', args, { cwd, env: { GIT_OPTIONAL_LOCKS: '0' } });
-
 export async function activate(context: MainContext) {
   const pending = new Set<AbortController>();
   const releases = new Set<() => void>();
@@ -136,10 +132,12 @@ export async function activate(context: MainContext) {
   handlers.push(context.ui.handle('git-status', ({ machine, path }: { machine: FileClick['machine']; path: string }) =>
     withConnection(machine, async (connection): Promise<GitStatus | null> => {
       try {
-        const top = await git(connection, path, ['rev-parse', '--show-toplevel']);
+        // The index lock stays off so reading never takes the lock a writer wants.
+        const env = { GIT_OPTIONAL_LOCKS: '0' };
+        const top = await connection.subprocess.exec('git', ['rev-parse', '--show-toplevel'], { cwd: path, env });
         if (top.code !== 0) return null;
         const root = Buffer.from(top.stdout).toString('utf8').trim();
-        const status = await git(connection, path, ['status', '--porcelain=v2', '-z', '--untracked-files=all']);
+        const status = await connection.subprocess.exec('git', ['status', '--porcelain=v2', '-z', '--untracked-files=all'], { cwd: path, env });
         if (status.code !== 0) return null;
         return { root, states: readStatus(Buffer.from(status.stdout).toString('utf8')) };
       } catch (error) {

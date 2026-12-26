@@ -112,14 +112,6 @@ export function FileColumn(props: ColumnProps) {
 
   useLayoutEffect(() => {
     const clipboard = trackVimEntries(location.machine);
-    const pointerLine = (event: MouseEvent, view: EditorView) => {
-      const line = event.target instanceof Element ? event.target.closest('.cm-line') : null;
-      return line && view.contentDOM.contains(line) ? view.posAtDOM(line) : undefined;
-    };
-    const pointerEntry = (event: MouseEvent, view: EditorView) => {
-      const at = pointerLine(event, view);
-      return { at, entry: at === undefined ? undefined : entryAt(view.state, at) };
-    };
     const handlers = [
         vim(),
         panels({ bottomContainer }),
@@ -143,12 +135,16 @@ export function FileColumn(props: ColumnProps) {
           },
           click(event, view) {
             if (getCM(view)?.state.vim?.insertMode) return false;
-            const { entry } = pointerEntry(event, view);
+            const line = event.target instanceof Element ? event.target.closest('.cm-line') : null;
+            const at = line && view.contentDOM.contains(line) ? view.posAtDOM(line) : undefined;
+            const entry = at === undefined ? undefined : entryAt(view.state, at);
             if (entry && view.state.selection.main.empty) latest.current.props.onCommand('open', entry.directory.path, entry);
           },
           contextmenu(event, view) {
             if (getCM(view)?.state.vim?.insertMode) return false;
-            const { at, entry } = pointerEntry(event, view);
+            const line = event.target instanceof Element ? event.target.closest('.cm-line') : null;
+            const at = line && view.contentDOM.contains(line) ? view.posAtDOM(line) : undefined;
+            const entry = at === undefined ? undefined : entryAt(view.state, at);
             if (at === undefined || !entry || entry.isDirectory) return false;
             view.dispatch({ selection: { anchor: at } });
             view.focus();

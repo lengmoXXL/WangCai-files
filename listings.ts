@@ -66,29 +66,23 @@ export function useListings(context: UiContext, directory: FileClick, base: stri
   // A busy directory can need back-to-back snapshots. Only its first read blocks the button.
   const reads = useRef(new Map<string, { initial: boolean; again: boolean } | null>());
   const updateLoading = () => setLoading([...reads.current.values()].some(read => read?.initial));
-  // A refresh asked for while one is in flight runs once more, as long as it is still the current request.
-  const repeat = async (pending: { again: boolean }, work: () => Promise<boolean>) => {
-    do {
-      pending.again = false;
-      if (!await work()) return;
-    } while (pending.again);
-  };
   const read = useCallback(async (path: string) => {
     const active = reads.current.get(path);
     if (active) { active.again = true; return; }
     const pending = { initial: !reads.current.has(path), again: false };
     reads.current.set(path, pending);
     const current = () => reads.current.get(path) === pending;
-    await repeat(pending, async () => {
+    // A refresh asked for while one is in flight runs once more, as long as it is still the current request.
+    do {
+      pending.again = false;
       const listing = await requestDirectory<DirectoryListing>(context, 'list', { machine, path }, current);
-      if (!current()) return false;
+      if (!current()) break;
       if (listing) setColumns(previous => new Map(previous).set(path, listing));
       if (pending.initial) {
         pending.initial = false;
         updateLoading();
       }
-      return true;
-    });
+    } while (pending.again);
     if (current()) reads.current.set(path, null);
   }, [context, machine]);
 
@@ -108,12 +102,13 @@ export function useListings(context: UiContext, directory: FileClick, base: stri
     const pending = { again: false };
     checking.current = pending;
     const current = () => checking.current === pending;
-    await repeat(pending, async () => {
+    // A refresh asked for while one is in flight runs once more, as long as it is still the current request.
+    do {
+      pending.again = false;
       const status = await requestDirectory<GitStatus | null>(context, 'git-status', { machine, path: workspace }, current);
-      if (!current()) return false;
+      if (!current()) break;
       if (status !== undefined) setGit({ workspace, root: status?.root ?? '', marks: status ? markFolders(status) : new Map() });
-      return true;
-    });
+    } while (pending.again);
     if (current()) checking.current = null;
   }, [context, machine, workspace]);
   useLayoutEffect(() => () => { checking.current = null; }, [readMarks]);
